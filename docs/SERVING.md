@@ -436,9 +436,13 @@ still refresh the selected policy server and validate the existing tunnel.
 
 `GET /api/serve/checkpoints` lists the last complete checkpoint of every real
 run on the GPU host, read from the host catalog (`lab/core/catalog.py`), so a run
-trained from another machine is offered too. Fake runs, runs still training and
+trained from another machine is offered too. Fake runs, runs still training (a
+live job on the host trains them; docs/TRAINING_JOBS.md §9) and
 `checkpoints.json` entries whose path is absolute, contains `..` or a backslash,
-or leaves the run directory are left out. `POST /api/serve/start` takes `run`
+or leaves the run directory are left out. A run whose process is gone without
+`result.json` (`ended_unknown`) is offered with "(ended without result)" in its
+label: its complete checkpoints no longer change. Starting a server takes the
+host's GPU lock like training, so it is refused while any GPU job runs there. `POST /api/serve/start` takes `run`
 (the run name); `source_job_id` (a local TRAIN job) is still accepted from older
 clients and is resolved to its run. Start re-reads that run's `checkpoints.json`,
 `status.json`, `config.json` and `result.json` on the host before submitting and

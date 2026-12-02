@@ -250,7 +250,8 @@ contract; `lab/core/executors/ssh.py` runs GPU-host jobs.
   HEAD` and `status --porcelain -uno` are compared with this checkout; a
   different or dirty host checkout warns "git pull on the GPU host". It does
   not block: `config.json` records the commit that actually ran.
-- Start re-runs the checks on the server. One TRAIN job at a time.
+- Start re-runs the checks on the server. One GPU job at a time on the host
+  (see the GPU lock below).
 - Run files are read back by path (`status.json`, `metrics.jsonl` from a byte
   offset, `checkpoints.json`, `result.json`, `config.json`), over the SSH
   transport for host runs. Unreachable leaves the job's status unchanged.
@@ -270,3 +271,33 @@ contract; `lab/core/executors/ssh.py` runs GPU-host jobs.
   `<data_dir>/datasets/<name>.manifest.json`, with or without a local copy. A
   local copy whose cached fingerprint differs, or was never computed, is a
   warning: training uses the host's copy.
+- GPU lock on the host. TRAIN, NORM_STATS and SERVE_POLICY jobs over SSH start
+  through `lab/core/host_jobs.py`, fed on stdin to the configured python: under
+  `fcntl.flock` on `<data_dir>/locks/gpu.lock` it lists who holds the GPU and,
+  if nobody does, runs the usual `setsid nohup bash -c ...` command and writes
+  `<data_dir>/logs/<job id>.job.json` (job_id, kind, pid, run_dir or
+  session_dir, label, started_at in UTC, origin = the lab machine's hostname,
+  git_commit), all in one SSH round trip. Otherwise it exits 75 with the
+  holders and lab refuses with "GPU busy: TRAIN <run> started from <machine>
+  at <time>" (HTTP 409). The lock is on the host, so it holds across every lab
+  machine; each Runner's own exclusivity check is only a fast first check. An
+  unreachable host refuses the start. Other ssh jobs (sync, ...) are unaffected.
+- A job record is never proof of life. It is live while there is no
+  `<job id>.exit` and `ps -ww -o stat=,args= -p <pid>` shows a non-zombie
+  process whose command line contains the job id (a PID reused after a
+  container restart does not). Processes running `research/train.py`,
+  `research.train`, `research.serve_policy` or `scripts/{train,serve_policy}.sh`
+  outside a live record's session (not `--describe`/`--check`) hold the GPU
+  too, as "unrecorded". The catalog returns both as `gpu_jobs`, read-only;
+  dead records are left in place.
+- "Running" comes from a live process, not from `status.json` (its
+  `updated_at` changes only on events, so its age proves nothing). A host run is
+  running while this machine's job is active, or a live record trains its
+  `run_dir`, or an unrecorded training process exists. Files that say
+  "running" with none of these (SIGKILL, container restart: no `result.json`)
+  show as `ended_unknown`, "ended without a result (process gone)"; runs from
+  before the lock have no record and are judged the same way. If the host
+  cannot list its processes, the files' word stands.
+- Train and Run & Evaluate show "GPU in use" from `GET /api/remote/gpu`
+  (`{"known", "host", "error", "holders"}`): kind, run or session name, origin
+  machine and start time. Stopping another machine's job is not available.
