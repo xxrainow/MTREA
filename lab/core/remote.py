@@ -41,12 +41,14 @@ from typing import Callable, Optional, Sequence
 
 import yaml
 
-from lab.core import dataset_manifest
+from lab.core import dataset_manifest, host_jobs
 from lab.core.datasets import validate_dataset_name
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = REPO_ROOT / "robot" / "configs" / "remote.yaml"
 MANIFEST_SCRIPT = Path(dataset_manifest.__file__).read_bytes()
+# Prepended to the catalog and to a locked GPU job start; see lab/core/host_jobs.py.
+HOST_JOBS_SCRIPT = Path(host_jobs.__file__).read_bytes()
 
 CONNECT_TIMEOUT_S = 10
 CATALOG_TIMEOUT_S = 30
@@ -69,16 +71,18 @@ for path in glob.glob(os.path.join(sys.argv[1], "*.manifest.json")):
 print(json.dumps(out))
 """
 
-# What the host holds: run directories and dataset manifests, in one round trip.
-# Read-only and bounded: symlinks are skipped, only names a dataset/run name may
-# take are listed, and every file read is size-capped. argv: runs_dir datasets_dir.
-_CATALOG = b"""
+# What the host holds: run directories, dataset manifests and the jobs holding
+# the GPU, in one round trip. Read-only and bounded: symlinks are skipped, only
+# names a dataset/run name may take are listed, and every file read is
+# size-capped. argv: runs_dir datasets_dir [logs_dir]. Runs after HOST_JOBS_SCRIPT.
+_CATALOG_BODY = b"""
 import json, os, re, stat, sys
 NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 MAX_RUN_FILE = 4 << 20
 MAX_MANIFEST = 64 << 20
 MAX_META = 4 << 20
 MAX_ENTRIES = 2000
+MAX_TASKS = 1000
 RUN_FILES = ("status.json", "config.json", "checkpoints.json", "result.json")
 
 def regular(path):
@@ -134,6 +138,10 @@ def meta(root):
         if isinstance(features, dict):
             out["info"]["cameras"] = sorted(k[len("observation.images."):] for k in features
                                             if isinstance(k, str) and k.startswith("observation.images."))
+    parquet = os.path.join(root, "meta", "tasks.parquet")
+    if os.path.lexists(parquet):
+        out["tasks"] = parquet_tasks(parquet)
+        return out
     tasks_path = os.path.join(root, "meta", "tasks.jsonl")
     st = regular(tasks_path)
     if st is not None and st.st_size <= MAX_META:
@@ -146,10 +154,32 @@ def meta(root):
                         task = json.loads(line).get("task")
                         if isinstance(task, str):
                             tasks.append(task)
-            out["tasks"] = tasks
+            out["tasks"] = tasks[:MAX_TASKS]
         except Exception:
             pass
     return out
+
+def parquet_tasks(path):
+    # LeRobot v3: the task text is the index named "task" (stored as a "task"
+    # column) and/or a "task" column, as in lab.core.dataset_metadata.read_tasks.
+    # Any failure is None: the dataset is still listed, without tasks.
+    st = regular(path)
+    if st is None or st.st_size > MAX_META:
+        return None
+    try:
+        try:
+            import pyarrow.parquet as pq
+            table = pq.read_table(path)
+            values = table.column("task").to_pylist() if "task" in table.column_names else []
+        except ImportError:
+            import pandas as pd
+            df = pd.read_parquet(path)
+            values = list(df.index) if df.index.name == "task" else []
+            if "task" in df.columns:
+                values += list(df["task"])
+        return sorted(set(str(v) for v in values if v is not None))[:MAX_TASKS]
+    except Exception:
+        return None
 
 datasets = []
 suffix = ".manifest.json"
@@ -166,8 +196,15 @@ for e in entries(datasets_dir):
         entry["error"] = "unreadable: expected a JSON object"
     entry.update(meta(os.path.join(datasets_dir, name)))
     datasets.append(entry)
-print(json.dumps({"runs": runs, "datasets": datasets}))
+out = {"runs": runs, "datasets": datasets}
+if len(sys.argv) > 3:
+    try:
+        out["gpu_jobs"] = gpu_holders(sys.argv[3])
+    except Exception as e:
+        out["gpu_jobs"], out["gpu_error"] = None, "cannot list GPU jobs: %s" % type(e).__name__
+print(json.dumps(out))
 """
+_CATALOG = HOST_JOBS_SCRIPT + b"\n" + _CATALOG_BODY
 
 # Reads several small text files in one round trip; run remotely from stdin.
 _READ_TEXTS = b"""
@@ -333,8 +370,8 @@ class Transport(ABC):
         """name -> {"fingerprint", "synced_at"} for every <name>.manifest.json."""
 
     @abstractmethod
-    def catalog(self, runs_dir: str, datasets_dir: str) -> dict:
-        """{"runs": [...], "datasets": [...]} read on the host in one round trip (_CATALOG)."""
+    def catalog(self, runs_dir: str, datasets_dir: str, logs_dir: Optional[str] = None) -> dict:
+        """{"runs", "datasets"[, "gpu_jobs"]} read on the host in one round trip (_CATALOG)."""
 
     @abstractmethod
     def manifest(self, root: str) -> dict:
@@ -441,8 +478,9 @@ class SshTransport(Transport):
                                   input=_LIST_MANIFESTS), "list manifests")
         return _json_object(cp.stdout, "list manifests")
 
-    def catalog(self, runs_dir, datasets_dir):
-        cp = self._check(self.run(f"{shlex.quote(self.config.python)} - {shlex.join([runs_dir, datasets_dir])}",
+    def catalog(self, runs_dir, datasets_dir, logs_dir=None):
+        args = [runs_dir, datasets_dir] + ([logs_dir] if logs_dir else [])
+        cp = self._check(self.run(f"{shlex.quote(self.config.python)} - {shlex.join(args)}",
                                   input=_CATALOG, timeout=CATALOG_TIMEOUT_S), "read catalog")
         return _json_object(cp.stdout, "read catalog")
 
@@ -637,9 +675,10 @@ class LocalTransport(Transport):
             raise RemoteError(f"list manifests failed: {cp.stderr.decode(errors='replace').strip()}")
         return _json_object(cp.stdout, "list manifests")
 
-    def catalog(self, runs_dir, datasets_dir):
+    def catalog(self, runs_dir, datasets_dir, logs_dir=None):
+        args = [runs_dir, datasets_dir] + ([logs_dir] if logs_dir else [])
         try:
-            cp = subprocess.run([sys.executable, "-", runs_dir, datasets_dir], input=_CATALOG, capture_output=True,
+            cp = subprocess.run([sys.executable, "-", *args], input=_CATALOG, capture_output=True,
                                 timeout=CATALOG_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             raise RemoteError(f"read catalog: no answer within {CATALOG_TIMEOUT_S} s") from None
@@ -739,6 +778,9 @@ class Remote:
 
     def remote_logs_dir(self) -> str:
         return posixpath.join(self.config.data_dir, "logs")
+
+    def remote_locks_dir(self) -> str:
+        return posixpath.join(self.config.data_dir, "locks")
 
 
 def load_remote(config_path: Optional[Path] = None, transport: str = "ssh") -> Remote:

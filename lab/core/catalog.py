@@ -9,11 +9,16 @@ Everything the host returns is data: names are validated here and every path
 is rebuilt from remote_runs_dir()/remote_datasets_dir() and a validated name,
 never taken from the answer. A RemoteError means "unreachable", which callers
 show as such, never as "nothing there".
+
+The catalog also lists who holds the GPU (lab/core/host_jobs.py): live job
+records and unrecorded GPU processes. A run is "running" only while one of them
+is training it; see training.live_state.
 """
 
 from __future__ import annotations
 
 import posixpath
+import re
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -21,6 +26,8 @@ from lab.core.datasets import validate_dataset_name
 from lab.core.remote import Remote, RemoteError
 
 RUN_FILES = ("status.json", "config.json", "checkpoints.json", "result.json")
+GPU_JOB_KINDS = ("train", "norm_stats", "serve_policy", "unrecorded")
+MAX_TEXT = 200
 
 
 @dataclass
@@ -82,15 +89,34 @@ class Catalog:
     error: Optional[str] = None
     runs: dict[str, HostRun] = field(default_factory=dict)
     datasets: dict[str, HostDataset] = field(default_factory=dict)
+    # Who holds the GPU now; None when the host could not tell (or an older catalog).
+    gpu_jobs: Optional[list[dict]] = None
 
     @property
     def reachable(self) -> bool:
         return self.error is None
 
+    @property
+    def gpu_known(self) -> bool:
+        return self.error is None and self.gpu_jobs is not None
+
+    def training_live(self, run_dir: str) -> bool:
+        """A live job record trains run_dir, or a training process the lab did not record
+        exists (it might be training this run: it cannot be told apart, so it counts)."""
+        for job in self.gpu_jobs or []:
+            if job["kind"] == "unrecorded" and _TRAIN_COMMAND.search(job.get("cmd") or ""):
+                return True
+            if job["kind"] in ("train", "norm_stats") and job.get("run_dir") == run_dir.rstrip("/"):
+                return True
+        return False
+
     def run_by_dir(self, run_dir: str) -> Optional[HostRun]:
         name = posixpath.basename(run_dir.rstrip("/"))
         run = self.runs.get(name)
         return run if run is not None and run.run_dir == run_dir.rstrip("/") else None
+
+
+_TRAIN_COMMAND = re.compile(r"research[./]train(\.py)?(\s|$)|scripts/train\.sh(\s|$)")
 
 
 def _name(value: Any) -> Optional[str]:
@@ -159,13 +185,36 @@ def _datasets(remote: Remote, raw: Any) -> dict[str, HostDataset]:
     return out
 
 
+def _gpu_jobs(remote: Remote, raw: Any) -> Optional[list[dict]]:
+    """Holders of the GPU as the host reported them, validated. Paths only when inside runs/."""
+    if not isinstance(raw, list):
+        return None
+    out = []
+    for entry in raw[:100]:
+        if not isinstance(entry, dict) or entry.get("kind") not in GPU_JOB_KINDS:
+            continue
+        pid = entry.get("pid")
+        job = {"kind": entry["kind"], "pid": pid if type(pid) is int and pid > 0 else None}
+        for key in ("job_id", "label", "run_name", "origin", "started_at", "cmd"):
+            value = entry.get(key)
+            job[key] = value[:MAX_TEXT] if isinstance(value, str) else None
+        run_dir, name = entry.get("run_dir"), None
+        if isinstance(run_dir, str) and posixpath.dirname(run_dir.rstrip("/")) == remote.remote_runs_dir().rstrip("/"):
+            name = _name(posixpath.basename(run_dir.rstrip("/")))
+        job["run_dir"] = posixpath.join(remote.remote_runs_dir(), name) if name else None
+        job["run"] = name
+        out.append(job)
+    return out
+
+
 def read_catalog(remote: Optional[Remote], not_configured: str = "") -> Catalog:
     """One round trip to the host. Never raises for an unreachable host: Catalog.error says why."""
     if remote is None:
         return Catalog(host=None, error=f"GPU host not configured{': ' + not_configured if not_configured else ''}")
     try:
-        raw = remote.transport.catalog(remote.remote_runs_dir(), remote.remote_datasets_dir())
+        raw = remote.transport.catalog(remote.remote_runs_dir(), remote.remote_datasets_dir(),
+                                       remote.remote_logs_dir())
     except RemoteError as e:
         return Catalog(host=remote.label, error=str(e))
     return Catalog(host=remote.label, runs=_runs(remote, raw.get("runs")),
-                   datasets=_datasets(remote, raw.get("datasets")))
+                   datasets=_datasets(remote, raw.get("datasets")), gpu_jobs=_gpu_jobs(remote, raw.get("gpu_jobs")))

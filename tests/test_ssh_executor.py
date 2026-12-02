@@ -63,11 +63,17 @@ def make_runner(tmp_path: Path, transport: Transport) -> Runner:
 
 # --- command shape (every OS) ---
 
+def started(pid: int) -> str:
+    """What the locked GPU start (lab/core/host_jobs.py) prints."""
+    return json.dumps({"status": "started", "pid": pid}) + "\n"
+
+
 def test_start_detaches_with_setsid_and_writes_an_exit_file(tmp_path):
     transport = Scripted([(0, "4242\n")])
     executor = SshExecutor(Remote(make_config(tmp_path), transport))
     log_path = tmp_path / "logs" / "20261031-120000-train-abc123.log"
-    pid = executor.start(JobSpec(kind=JobKind.TRAIN, cmd="bash scripts/train.sh --seed=0"), log_path)
+    # A non-GPU kind runs the command directly; GPU kinds run it under the host lock (below).
+    pid = executor.start(JobSpec(kind=JobKind.CONVERT, cmd="bash scripts/train.sh --seed=0"), log_path)
     assert pid == 4242
     assert log_path.exists()  # local copy, so the Jobs page has a file to show
     (command,) = transport.commands
@@ -81,6 +87,18 @@ def test_start_detaches_with_setsid_and_writes_an_exit_file(tmp_path):
     assert "bash -c '( cd " in command
     assert "export PATH=" in command and "bash scripts/train.sh --seed=0 ); echo $?" in command
     assert "20261031-120000-train-abc123.exit.tmp" in command
+
+
+def test_gpu_jobs_start_the_same_command_under_the_host_lock(tmp_path):
+    transport = Scripted([(0, started(4243))])
+    executor = SshExecutor(Remote(make_config(tmp_path), transport))
+    log_path = tmp_path / "logs" / "20261031-120000-train-abc123.log"
+    spec = JobSpec(kind=JobKind.TRAIN, cmd="bash scripts/train.sh --seed=0")
+    assert executor.start(spec, log_path) == 4243 and log_path.exists()
+    (command,) = transport.commands
+    assert command == f"{Path(sys.executable).as_posix()} -"  # everything else is on stdin
+    spawn = executor._spawn(spec, "20261031-120000-train-abc123")
+    assert spawn.startswith("mkdir -p ") and spawn.endswith("< /dev/null & echo $!")
 
 
 def test_job_ids_are_validated(tmp_path):
@@ -113,7 +131,7 @@ def test_stop_signals_the_process_group(tmp_path):
 
 
 def test_unreachable_leaves_status_unchanged(tmp_path):
-    transport = Scripted([(0, "777\n")])
+    transport = Scripted([(0, started(777))])
     runner = make_runner(tmp_path, transport)
     job = runner.submit(JobSpec(kind=JobKind.TRAIN, cmd="bash scripts/train.sh", executor=Executor.SSH))
     lines_before = paths.jobs_ledger(tmp_path / "data").read_text().splitlines()
@@ -130,14 +148,14 @@ def test_unreachable_leaves_status_unchanged(tmp_path):
 
 
 def test_lost_process_becomes_unknown(tmp_path):
-    transport = Scripted([(0, "778\n"), (0, "gone\n"), (0, "gone\n")])
+    transport = Scripted([(0, started(778)), (0, "gone\n"), (0, "gone\n")])
     runner = make_runner(tmp_path, transport)
     job = runner.submit(JobSpec(kind=JobKind.TRAIN, cmd="bash scripts/train.sh", executor=Executor.SSH))
     assert runner.get(job.id).status == JobStatus.UNKNOWN
 
 
 def test_read_log_keeps_a_local_copy_and_falls_back_to_it(tmp_path):
-    transport = Scripted([(0, "777\n"), (0, "STATUS started\nPROGRESS step=10/60\n")])
+    transport = Scripted([(0, started(777)), (0, "STATUS started\nPROGRESS step=10/60\n")])
     runner = make_runner(tmp_path, transport)
     job = runner.submit(JobSpec(kind=JobKind.TRAIN, cmd="bash scripts/train.sh", executor=Executor.SSH))
     assert runner.read_log(job.id, tail_lines=50) == "STATUS started\nPROGRESS step=10/60"

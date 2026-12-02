@@ -88,3 +88,15 @@ def dataset_markers(request: Request) -> dict[str, str]:
         return remote_markers(remote, request.app.state.data_base, get_catalog(request))
 
     return request.app.state.remote_cache.get("markers", compute)
+
+
+@router.get("/gpu")
+def gpu_holders(request: Request) -> dict:
+    """Who holds the GPU on the host, from the catalog: live job records and unrecorded GPU processes.
+
+    known false: the host did not answer (or could not list processes); never shown as "free".
+    """
+    catalog = get_catalog(request)
+    return {"known": catalog.gpu_known, "host": catalog.host,
+            "error": catalog.error or (None if catalog.gpu_known else "the GPU host did not list its GPU jobs"),
+            "holders": catalog.gpu_jobs or []}

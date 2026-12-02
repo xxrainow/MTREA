@@ -10,7 +10,7 @@ from lab.core.executors.ssh import SshExecutor
 from lab.core.models import Executor, JobKind
 from lab.core.remote import RemoteError, RemoteNotConfigured
 from lab.core.runner import JobConflict
-from lab.server.remote_api import get_catalog, get_remote
+from lab.server.remote_api import clear_host_caches, get_catalog, get_remote
 
 
 router = APIRouter(prefix="/api/serve", tags=["serve"])
@@ -32,6 +32,8 @@ class ServeBody(BaseModel):
 def start(body: ServeBody, request: Request) -> dict:
     remote, _ = get_remote(request)
     state = request.app.state
+    # Which runs are still training (live jobs on the host); read before taking the lock.
+    catalog = get_catalog(request) if body.target == "ssh" and remote is not None else None
 
     try:
         with state.runner_lock:
@@ -52,8 +54,9 @@ def start(body: ServeBody, request: Request) -> dict:
                 runner=state.runner,
                 remote=remote,
                 data_base=state.data_base,
+                catalog=catalog,
             )
-
+        clear_host_caches(request)
         return job.to_dict()
 
     except (ValueError, FileNotFoundError, RemoteNotConfigured) as exc:

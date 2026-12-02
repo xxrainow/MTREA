@@ -98,7 +98,7 @@ test('run states: only running or starting runs are active; failures say why', (
   for (const state of ['running', 'starting', 'queued']) assert.ok(isActiveState(state), state);
   for (const state of ['done', 'failed', 'stopped', 'ended_unknown', 'unknown']) assert.ok(!isActiveState(state), state);
   assert.equal(stateLabel('failed', 'oom'), 'Failed · Out of memory');
-  assert.equal(stateLabel('ended_unknown'), 'Ended · status unknown');
+  assert.equal(stateLabel('ended_unknown'), 'Ended without a result (process gone)');
 });
 
 test('metrics append by step without duplicates and stay bounded', () => {

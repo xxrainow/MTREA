@@ -217,9 +217,9 @@ class Counting(LocalTransport):
         super().__init__()
         self.calls = 0
 
-    def catalog(self, runs_dir, datasets_dir):
+    def catalog(self, runs_dir, datasets_dir, logs_dir=None):
         self.calls += 1
-        return super().catalog(runs_dir, datasets_dir)
+        return super().catalog(runs_dir, datasets_dir, logs_dir)
 
     def read_texts(self, paths):
         raise AssertionError("list_runs reads the catalog only")

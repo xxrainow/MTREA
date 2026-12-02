@@ -194,8 +194,19 @@ Only deviations from ordinary Python practice are listed; the rest is standard.
   Run & Evaluate offers host checkpoints by run name and start re-reads the run's
   files on the host; a dataset with a host manifest is trainable without a local
   copy (a differing local copy only warns), and Datasets/Train list host-only
-  datasets, with browsing/edit/merge/delete local-only. The GPU exclusivity lock
-  is still local to each machine's Runner: two machines can start GPU jobs at once.
+  datasets, with browsing/edit/merge/delete local-only. Host-only v3 datasets list
+  their tasks from meta/tasks.parquet (tasks.jsonl for v2).
+- GPU exclusivity is enforced on the GPU host (`lab/core/host_jobs.py`): SSH
+  TRAIN/NORM_STATS/SERVE_POLICY jobs check and start in one remote command under
+  `fcntl.flock` on `<data_dir>/locks/gpu.lock` and leave
+  `<data_dir>/logs/<job>.job.json`; a live record or an unrecorded
+  train/serve_policy process refuses the start with "GPU busy: <kind> <name>
+  started from <machine> at <time>". Runner._EXCLUSIVE is only a fast local
+  first check. A record is live only with no exit file and a non-zombie pid whose
+  command line still names the job. A host run is "running" only while a live
+  job trains it; files stuck at "running" are `ended_unknown` and their complete
+  last checkpoint is servable. Never use status.json's age as liveness.
+  Stopping another machine's job from the UI is not implemented.
 - `lab/core/executors/ssh.py` runs a job on the GPU host as `setsid nohup bash -c '<remote_prefix> <cmd>; echo $? > <job>.exit'`, logging to `<data_dir>/logs/<job>.log` (a local copy is kept for the Jobs page). The PID is its process group: stop sends SIGTERM to the group, then SIGKILL after a grace period. Gone without an exit file is UNKNOWN. Unreachable is not failed: the runner leaves the status as recorded and reports `unreachable`. SSH jobs exist only when remote.yaml loads. LocalExecutor on Windows starts jobs in a new process group and stops them with `taskkill /T` (then `/F`); local training jobs run `python -m research.train`, never bash.
 
 ## Ownership
