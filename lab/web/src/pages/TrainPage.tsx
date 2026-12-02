@@ -3,8 +3,8 @@ import type { Dispatch, SetStateAction } from 'react';
 import { loadDatasets } from '../api/datasets';
 import type { DatasetSummary } from '../api/datasets';
 import { errorMessage } from '../api/hardware';
-import { loadRemoteMarkers } from '../api/remote';
-import type { RemoteMarker } from '../api/remote';
+import { loadGpuHostDatasets } from '../api/remote';
+import type { HostDataset, RemoteMarker } from '../api/remote';
 import { StartRefused, checkTraining, loadDescribe, loadRuns, loadTargets, startTraining } from '../api/training';
 import type { Targets } from '../api/training';
 import {
@@ -25,7 +25,8 @@ type Props = {
 };
 
 const markerLabels: Record<RemoteMarker, string> = {
-  synced: 'synced', different: 'different copy on host', not_synced: 'not synced', not_sent_fake: 'fake', unknown: 'sync unknown',
+  synced: 'synced', different: 'different copy on host', not_synced: 'not synced', not_sent_fake: 'fake',
+  on_host: 'on GPU host (no local copy)', unknown: 'sync unknown',
 };
 
 function TrainPage({ form, setForm, jobId, onJobChange, onOpenCheckpoint, onOpenDatasets }: Props) {
@@ -33,6 +34,7 @@ function TrainPage({ form, setForm, jobId, onJobChange, onOpenCheckpoint, onOpen
   const [targets, setTargets] = useState<Targets | null>(null);
   const [datasets, setDatasets] = useState<DatasetSummary[]>([]);
   const [markers, setMarkers] = useState<Record<string, RemoteMarker> | null>(null);
+  const [hostOnly, setHostOnly] = useState<HostDataset[]>([]);
   const [loadError, setLoadError] = useState('');
   const [check, setCheck] = useState<CheckResult | null>(null);
   const [checkedKey, setCheckedKey] = useState('');
@@ -50,12 +52,16 @@ function TrainPage({ form, setForm, jobId, onJobChange, onOpenCheckpoint, onOpen
       })
       .catch(reason => { if (!signal.aborted) setLoadError(errorMessage(reason)); });
     // Separate: it asks the GPU host and may be slow.
-    loadRemoteMarkers(signal).then(setMarkers).catch(() => { /* markers are a hint */ });
+    loadGpuHostDatasets(signal).then(next => {
+      setMarkers(next.reachable ? next.markers : null);
+      setHostOnly(next.host_only);
+    }).catch(() => { /* markers are a hint; the check asks the host again */ });
     if (jobId === null) {
       // After a reload, return to a run that is still going.
-      loadRuns(signal).then(runs => {
-        const active = runs.find(r => isActiveState(r.state));
-        if (active) onJobChange(active.job.id);
+      // Only a run this machine controls: others are read-only, in Checkpoint.
+      loadRuns(signal).then(({ runs }) => {
+        const active = runs.find(r => r.job && isActiveState(r.state));
+        if (active?.job) onJobChange(active.job.id);
       }).catch(() => { /* the setup form still works */ });
     }
     return () => controller.abort();
@@ -133,7 +139,13 @@ function TrainPage({ form, setForm, jobId, onJobChange, onOpenCheckpoint, onOpen
   const methodParam = describe?.params.find(p => p.name === 'method');
   const method = describe?.methods.find(m => m.name === form.values.method);
   const ssh = targets?.ssh;
-  const datasetOptions = datasets.filter(d => form.target === 'local' || d.backend === 'real');
+  // The GPU host trains on its own copy, so datasets only there are offered too.
+  const datasetOptions: { id: string; backend: 'real' | 'fake'; name: string; hostOnly: boolean }[] = [
+    ...datasets.filter(d => form.target === 'local' || d.backend === 'real')
+      .map(d => ({ id: d.id, backend: d.backend, name: d.name, hostOnly: false })),
+    ...(form.target === 'ssh' ? hostOnly.filter(d => !d.error)
+      .map(d => ({ id: `real/${d.name}`, backend: 'real' as const, name: d.name, hostOnly: true })) : []),
+  ];
   const selectedKey = form.dataset ? `${form.dataset.backend}/${form.dataset.name}` : '';
 
   function field(p: Param) {
@@ -191,11 +203,12 @@ function TrainPage({ form, setForm, jobId, onJobChange, onOpenCheckpoint, onOpen
           }}>
             <option value="">Select a dataset</option>
             {datasetOptions.map(d => <option key={d.id} value={`${d.backend}/${d.name}`}>
-              {d.name}{d.backend === 'fake' ? ' · fake' : ''}{form.target === 'ssh' && markers ? ` · ${markerLabels[markers[d.id] ?? 'unknown']}` : ''}
+              {d.name}{d.backend === 'fake' ? ' · fake' : ''}{d.hostOnly ? ` · ${markerLabels.on_host}`
+                : form.target === 'ssh' && markers ? ` · ${markerLabels[markers[d.id] ?? 'unknown']}` : ''}
             </option>)}
           </select>
         </label>
-        {form.target === 'ssh' && <p className="train-note">The GPU host trains on its synced copy. Send a dataset from Datasets → GPU server first. <button type="button" className="train-inline-link" onClick={onOpenDatasets}>Open Datasets</button></p>}
+        {form.target === 'ssh' && <p className="train-note">The GPU host trains on its synced copy, including datasets synced from another machine. Send a new dataset from Datasets → GPU server first. <button type="button" className="train-inline-link" onClick={onOpenDatasets}>Open Datasets</button></p>}
         {methodParam && field(methodParam)}
         {method && <p className="train-note">{method.description} Tested up to batch {method.max_batch_size_tested}{method.oom_batch_size ? `; out of memory at ${method.oom_batch_size}` : ''}.</p>}
         <label className="train-field">Run name

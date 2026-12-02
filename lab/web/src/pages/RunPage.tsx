@@ -169,7 +169,7 @@ function RunPage({ onOpenResults }: { onOpenResults: (target: RolloutResultTarge
 
   const canStartPolicy =
     (target === 'ssh'
-      ? Boolean(checkpoints?.some((item) => item.job_id === checkpoint))
+      ? Boolean(checkpoints?.some((item) => item.run === checkpoint))
       : !datasetError && Boolean(datasets?.some((item) => item.name === datasetName))) &&
     sessions !== null &&
     !sessionError &&
@@ -186,7 +186,7 @@ function RunPage({ onOpenResults }: { onOpenResults: (target: RolloutResultTarge
       const job = await startPolicy({
         target,
         mode,
-        source_job_id: target === 'ssh' ? checkpoint : null,
+        run: target === 'ssh' ? checkpoint : null,
         dataset_name: target === 'local' ? datasetName : null,
       });
       selectServer(job.id);
@@ -497,8 +497,8 @@ function RunPage({ onOpenResults }: { onOpenResults: (target: RolloutResultTarge
                         : 'Select a checkpoint'}
                     </option>
                     {checkpoints?.map((item) => (
-                      <option key={item.job_id} value={item.job_id}>
-                        {item.label} · step {item.step}
+                      <option key={item.run} value={item.run}>
+                        {item.label} · step {item.step}{item.job_id ? '' : ' · trained from another machine'}
                       </option>
                     ))}
                   </select>

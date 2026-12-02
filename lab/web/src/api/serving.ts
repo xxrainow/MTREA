@@ -4,14 +4,20 @@ import type { TrainJob } from '../training/model';
 export type ServeRequest = {
   target: 'ssh' | 'local';
   mode: 'real' | 'hold';
-  source_job_id: string | null;
+  // ssh: the run on the GPU host, whichever machine trained it.
+  run: string | null;
   dataset_name: string | null;
 };
 
+// The last complete checkpoint of one real run on the GPU host.
 export type PolicyCheckpoint = {
-  job_id: string;
+  run: string;
+  run_dir: string;
+  // This machine's training job for the run; null when trained from another machine.
+  job_id: string | null;
   step: number;
   label: string;
+  path: string;
   checkpoint: string;
 };
 

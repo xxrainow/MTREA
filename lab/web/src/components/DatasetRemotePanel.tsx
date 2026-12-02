@@ -26,6 +26,7 @@ const stateLabels: Record<RemoteState, string> = {
   incoming: 'Partially sent',
   synced: 'Synced',
   different: 'Different copy on server',
+  on_host: 'On GPU server (no local copy)',
   unknown: 'Unknown',
 };
 
