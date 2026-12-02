@@ -180,7 +180,8 @@ def _host_read(request: Request, name: str, read):
 def host_run_status(name: str, request: Request) -> dict:
     remote, _ = get_remote(request)
     jobs = request.app.state.runner.store.list()
-    return _host_read(request, name, lambda run_dir: training.host_run_status(remote, name, jobs))
+    return _host_read(request, name,
+                      lambda run_dir: training.host_run_status(remote, name, jobs, get_catalog(request)))
 
 
 @router.get("/host-runs/{name}/metrics")
