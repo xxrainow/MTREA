@@ -432,6 +432,21 @@ Monitor/list refresh polls only local rollout jobs; detail, command, logs and fr
 lookups read the local ledger/files rather than probing SSH jobs. Preflight/Start
 still refresh the selected policy server and validate the existing tunnel.
 
+### Choosing the checkpoint in lab
+
+`GET /api/serve/checkpoints` lists the last complete checkpoint of every real
+run on the GPU host, read from the host catalog (`lab/core/catalog.py`), so a run
+trained from another machine is offered too. Fake runs, runs still training and
+`checkpoints.json` entries whose path is absolute, contains `..` or a backslash,
+or leaves the run directory are left out. `POST /api/serve/start` takes `run`
+(the run name); `source_job_id` (a local TRAIN job) is still accepted from older
+clients and is resolved to its run. Start re-reads that run's `checkpoints.json`,
+`status.json`, `config.json` and `result.json` on the host before submitting and
+refuses anything the list would leave out. The SERVE_POLICY job records
+`checkpoint`, `run_name`, `run_dir`, `checkpoint_step` and `source_job_id` (the
+local training job, if any). Older server jobs without `run_name` still load;
+rollouts use only `checkpoint`.
+
 ### Run page
 
 For robot-side timing diagnostics, start a new rollout with the updated worker,

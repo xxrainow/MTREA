@@ -254,3 +254,19 @@ contract; `lab/core/executors/ssh.py` runs GPU-host jobs.
 - Run files are read back by path (`status.json`, `metrics.jsonl` from a byte
   offset, `checkpoints.json`, `result.json`, `config.json`), over the SSH
   transport for host runs. Unreachable leaves the job's status unchanged.
+- The GPU host is the source of truth for runs on it. `GET /api/train/runs`
+  starts from one catalog read of the host (`lab/core/catalog.py`: every
+  `<data_dir>/runs/<name>/` holding `status.json` or `config.json`, with its
+  four JSON files, size-capped, symlinks skipped) and attaches the local job
+  whose `run_dir` matches. A run with no local job was started from another
+  machine: it is listed with origin "GPU host" and is read-only (no stop, no job
+  log). Local fake runs and ssh jobs the host does not list stay visible from the
+  ledger. The response is `{"runs", "host", "unreachable"}`; an unreachable host
+  is reported, never shown as "no runs".
+- `GET /api/train/host-runs/<name>/{status,metrics,checkpoints,config,result}`
+  read a host run by name (validated like a dataset name, joined under
+  `<data_dir>/runs`). The job-id endpoints remain for runs this machine started.
+- The dataset check passes when the host has a valid
+  `<data_dir>/datasets/<name>.manifest.json`, with or without a local copy. A
+  local copy whose cached fingerprint differs, or was never computed, is a
+  warning: training uses the host's copy.
