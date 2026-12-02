@@ -25,12 +25,14 @@ import shlex
 import subprocess
 import sys
 import threading
+from datetime import datetime
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional, Protocol
 
 from lab.core import paths
-from lab.core.dataset_sync import remote_state
+from lab.core.catalog import Catalog
+from lab.core.dataset_sync import NOT_SENT_FAKE, remote_state
 from lab.core.datasets import dataset_root, validate_dataset_name
 from lab.core.models import Executor, Job, JobKind, JobSpec, JobStatus
 from lab.core.remote import Remote, RemoteError
@@ -144,6 +146,36 @@ def _local_dataset_root(backend: str, name: str, data_base: Optional[Path]) -> P
     return dataset_root(backend, name, data_base)
 
 
+def _dataset_check(remote: Remote, name: str, data_base: Optional[Path], checks: list[dict]) -> Optional[str]:
+    """The host's manifest decides: a dataset on the GPU host is usable, local copy or not.
+
+    Returns the remote root for --dataset-root, or None after appending a failing check.
+    """
+    state = remote_state(remote, "real", name, data_base)
+    fingerprint = state["remote_fingerprint"]
+    if state["reason"] == NOT_SENT_FAKE:
+        checks.append(_check("dataset_sync", "fail", "Fake datasets are never sent to the GPU host."))
+        return None
+    if not fingerprint:
+        detail = state["message"] or (state["reason"] if state["state"] != "absent" else "") or f"state {state['state']}"
+        checks.append(_check("dataset_sync", "fail", "Sync this dataset to the GPU host first "
+                             f"({detail}).", link="datasets"))
+        return None
+    where = "on GPU host (no local copy)" if state["state"] == "on_host" else "on the GPU host"
+    checks.append(_check("dataset_sync", "ok", f"{name} is {where}, fingerprint {fingerprint[:12]}"))
+    if state["state"] == "different":
+        checks.append(_check("dataset_local_copy", "warn",
+                             f"This machine's copy of {name} differs from the GPU host's "
+                             f"(local {state['local_fingerprint'][:12]}). Training uses the GPU host's copy; "
+                             "a changed dataset needs a new name.", link="datasets"))
+    elif state["state"] == "unknown":
+        checks.append(_check("dataset_local_copy", "warn",
+                             f"This machine's copy of {name} was not compared with the GPU host's "
+                             f"({state['message'] or state['reason'] or 'no local fingerprint'}). "
+                             "Training uses the GPU host's copy."))
+    return state["remote_path"]
+
+
 def resolve(req: TrainRequest, spec: dict, remote: Optional[Remote], data_base: Optional[Path] = None,
             not_configured: str = "") -> Resolved:
     """Turn a form request into train.sh options and lab-side checks. Raises TrainError."""
@@ -183,15 +215,7 @@ def resolve(req: TrainRequest, spec: dict, remote: Optional[Remote], data_base: 
             if ok and req.dataset_backend != "real":
                 checks.append(_check("dataset_sync", "fail", "Only real datasets are sent to the GPU host."))
             elif ok:
-                state = remote_state(remote, "real", req.dataset_name, data_base)
-                if state["state"] == "synced":
-                    dataset_path = state["remote_path"]
-                    checks.append(_check("dataset_sync", "ok", f"{req.dataset_name} is on the GPU host, "
-                                         f"fingerprint {state['remote_fingerprint'][:12]}"))
-                else:
-                    detail = state["message"] or state["reason"] or f"state {state['state']}"
-                    checks.append(_check("dataset_sync", "fail", "Sync this dataset to the GPU host first "
-                                         f"({detail}).", link="datasets"))
+                dataset_path = _dataset_check(remote, req.dataset_name, data_base, checks)
     else:
         run_dir = str(paths.fake_runs_dir(data_base) / req.run_name)
         if not req.fake:
@@ -427,32 +451,119 @@ def read_metrics(run_dir: RunDir, offset: int = 0) -> dict:
     return {"metrics": metrics, "offset": max(0, offset) + end}
 
 
-def list_runs(jobs: list[Job], remote: Optional[Remote]) -> list[dict]:
-    """Every training job with its status.json and checkpoints.json; one remote call for all ssh runs."""
-    train = [j for j in jobs if j.spec.kind == JobKind.TRAIN and j.spec.run_dir]
-    files: dict[str, Optional[str]] = {}
-    unreachable = None
-    remote_paths = [posixpath.join(j.spec.run_dir, name) for j in train if j.spec.executor == Executor.SSH
-                    for name in ("status.json", "checkpoints.json")]
-    if remote_paths:
-        if remote is None:
-            unreachable = "GPU host not configured"
-        else:
+def host_state(status: Optional[dict], result: Optional[dict]) -> str:
+    """What a run's own files say, with no local job to correct a stale "running".
+
+    result.json is written when the run ends, so it outranks status.json.
+    """
+    for f in (result, status):
+        word = f.get("status") if isinstance(f, dict) else None
+        if isinstance(word, str) and word:
+            return word
+    return "unknown"
+
+
+def _when(entry: dict) -> float:
+    job, status = entry["job"] or {}, entry["status"] or {}
+    for value in (job.get("started_at"), job.get("submitted_at"), status.get("started_at"), status.get("updated_at")):
+        if isinstance(value, str):
             try:
-                files.update(remote.transport.read_texts(remote_paths))
-            except RemoteError as e:
-                unreachable = str(e)
-    out = []
+                return datetime.fromisoformat(value).astimezone().timestamp()
+            except ValueError:
+                continue
+    return float("-inf")
+
+
+def _count(checkpoints: Any) -> Optional[int]:
+    if isinstance(checkpoints, dict) and isinstance(checkpoints.get("checkpoints"), list):
+        return len(checkpoints["checkpoints"])
+    return None
+
+
+def _same_dir(a: Optional[str], b: str) -> bool:
+    return bool(a) and a.rstrip("/") == b.rstrip("/")
+
+
+def controlling_job(jobs: list[Job], run_dir: str) -> Optional[Job]:
+    """The newest local ssh TRAIN job that wrote run_dir: what may stop it and tail its log."""
+    return next((j for j in jobs if j.spec.kind == JobKind.TRAIN and j.spec.executor == Executor.SSH
+                 and _same_dir(j.spec.run_dir, run_dir)), None)
+
+
+def list_runs(jobs: list[Job], catalog: Catalog) -> list[dict]:
+    """Runs on the GPU host (from the catalog) with this machine's controlling job attached, plus local runs.
+
+    Host runs are keyed by run name ("host:<name>"); runs only this machine knows
+    (local fake runs, an ssh job whose directory the host does not list) by job
+    id ("job:<id>"). A host run without a local job was started elsewhere and is
+    read-only here. Newest first.
+    """
+    train = [j for j in jobs if j.spec.kind == JobKind.TRAIN and j.spec.run_dir]
+    out, claimed = [], set()
+    for run in catalog.runs.values():
+        matching = [j for j in train if j.spec.executor == Executor.SSH and _same_dir(j.spec.run_dir, run.run_dir)]
+        claimed.update(j.id for j in matching)
+        job = matching[0] if matching else None
+        out.append({
+            "key": f"host:{run.name}", "name": run.name, "run_dir": run.run_dir, "host_run": run.name,
+            "location": "host", "origin": "this machine" if job else "GPU host",
+            "job": job.to_dict() if job else None, "status": run.status,
+            "state": run_state(job, run.status) if job else host_state(run.status, run.result),
+            "checkpoint_count": _count(run.checkpoints), "fake": run.fake,
+            "unreachable": job.unreachable if job else None,
+            "errors": {k: v for k, v in run.errors.items() if v != "missing"},
+        })
     for job in train:
+        if job.id in claimed:
+            continue
+        note, errors = job.unreachable, {}
+        status, checkpoints = None, None
         if job.spec.executor == Executor.SSH:
-            status = _json(files.get(posixpath.join(job.spec.run_dir, "status.json")))
-            checkpoints = _json(files.get(posixpath.join(job.spec.run_dir, "checkpoints.json")))
-            note = job.unreachable or unreachable
+            # Not listed by the host: keep it visible with what the ledger knows.
+            if catalog.error:
+                note = note or catalog.error
+            else:
+                errors["run_dir"] = "not found on the GPU host"
         else:
             local = LocalRunDir(job.spec.run_dir)
             status, checkpoints = read_json(local, "status.json"), read_json(local, "checkpoints.json")
-            note = job.unreachable
-        count = len(checkpoints["checkpoints"]) if isinstance(checkpoints, dict) else None
-        out.append({"job": job.to_dict(), "status": status, "state": run_state(job, status),
-                    "checkpoint_count": count, "unreachable": note})
+        out.append({
+            "key": f"job:{job.id}",
+            "name": job.spec.label or posixpath.basename(job.spec.run_dir.replace("\\", "/").rstrip("/")),
+            "run_dir": job.spec.run_dir, "host_run": None,
+            "location": "host" if job.spec.executor == Executor.SSH else "local", "origin": "this machine",
+            "job": job.to_dict(), "status": status, "state": run_state(job, status),
+            "checkpoint_count": _count(checkpoints),
+            "fake": bool(isinstance(status, dict) and status.get("fake")) or "--fake" in job.spec.cmd.split(),
+            "unreachable": note, "errors": errors,
+        })
+    out.sort(key=_when, reverse=True)
     return out
+
+
+def host_run_dir(remote: Optional[Remote], name: str) -> "RemoteRunDir":
+    """A run directory on the host by run name: validated, then joined under remote_runs_dir()."""
+    try:
+        validate_dataset_name(name)
+    except ValueError:
+        raise LookupError("invalid run name") from None
+    if remote is None:
+        raise RemoteError("GPU host not configured")
+    return RemoteRunDir(remote, posixpath.join(remote.remote_runs_dir(), name))
+
+
+def host_run_status(remote: Optional[Remote], name: str, jobs: list[Job]) -> dict:
+    """status.json of a host run (result.json and config.json in the same round trip) and its controlling job.
+
+    Raises LookupError when the directory holds neither status.json nor config.json.
+    """
+    run_dir = host_run_dir(remote, name)
+    wanted = [posixpath.join(run_dir.path, f) for f in ("status.json", "result.json", "config.json")]
+    files = run_dir.remote.transport.read_texts(wanted)
+    status, result, config = (_json(files.get(p)) for p in wanted)
+    if status is None and config is None:
+        raise LookupError("no such run on the GPU host")
+    status = status if isinstance(status, dict) else None
+    job = controlling_job(jobs, run_dir.path)
+    return {"run": name, "run_dir": run_dir.path, "job": job.to_dict() if job else None, "status": status,
+            "state": run_state(job, status) if job else host_state(status, result if isinstance(result, dict) else None)}

@@ -8,7 +8,8 @@ export type RemoteStatus = {
   host: string | null;
 };
 
-export type RemoteState = 'absent' | 'incoming' | 'synced' | 'different' | 'unknown';
+// on_host: on the GPU host, and this machine has no copy.
+export type RemoteState = 'absent' | 'incoming' | 'synced' | 'different' | 'on_host' | 'unknown';
 
 export type DatasetRemote = {
   sendable: boolean;
@@ -27,7 +28,33 @@ export type RemoteMarker =
   | 'different'
   | 'not_synced'
   | 'not_sent_fake'
+  | 'on_host'
   | 'unknown';
+
+// A dataset on the GPU host (its manifest), read without hashing.
+export type HostDataset = {
+  name: string;
+  remote_path: string;
+  fingerprint: string | null;
+  synced_at: string | null;
+  episodes: number | null;
+  frames: number | null;
+  fps: number | null;
+  robot_type: string | null;
+  cameras: string[];
+  tasks: string[] | null;
+  error: string | null;
+};
+
+// GET /api/datasets/gpu-host: markers for local datasets ("real/<name>" ids) and
+// datasets only on the GPU host. reachable false: the host did not answer.
+export type GpuHostDatasets = {
+  reachable: boolean;
+  host: string | null;
+  error: string | null;
+  markers: Record<string, RemoteMarker>;
+  host_only: HostDataset[];
+};
 
 export type SyncJob = {
   id: string;
@@ -47,6 +74,10 @@ export function loadRemoteStatus(signal?: AbortSignal) {
 
 export function loadRemoteMarkers(signal?: AbortSignal) {
   return hardwareRequest<Record<string, RemoteMarker>>('/api/remote/datasets', { signal });
+}
+
+export function loadGpuHostDatasets(signal?: AbortSignal) {
+  return hardwareRequest<GpuHostDatasets>('/api/datasets/gpu-host', { signal });
 }
 
 export function loadDatasetRemote(dataset: DatasetReference, signal?: AbortSignal) {

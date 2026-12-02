@@ -10,7 +10,7 @@ from lab.core.executors.ssh import SshExecutor
 from lab.core.models import Executor, Job
 from lab.core.remote import RemoteError
 from lab.core.runner import JobConflict
-from lab.server.remote_api import TtlCache, get_remote, remote_status
+from lab.server.remote_api import TtlCache, clear_host_caches, get_catalog, get_remote, remote_status
 
 router = APIRouter(prefix="/api/train", tags=["train"])
 
@@ -116,17 +116,21 @@ def start(body: TrainBody, request: Request) -> dict:
         raise HTTPException(status_code=409, detail=str(e)) from None
     except RemoteError as e:
         raise HTTPException(status_code=503, detail=f"GPU host unreachable: {e}") from None
-    state.train_runs_cache.clear()
+    clear_host_caches(request)
     return job.to_dict()
 
 
 @router.get("/runs")
-def runs(request: Request) -> list[dict]:
-    def compute() -> list[dict]:
+def runs(request: Request) -> dict:
+    """Runs on the GPU host (by run name) merged with this machine's training jobs.
+
+    {"runs": [...], "host": label, "unreachable": why the host's runs are missing, or null}.
+    """
+    def compute() -> dict:
         with request.app.state.runner_lock:
             jobs = request.app.state.runner.refresh()
-        remote, _ = get_remote(request)
-        return training.list_runs(jobs, remote)
+        catalog = get_catalog(request)
+        return {"runs": training.list_runs(jobs, catalog), "host": catalog.host, "unreachable": catalog.error}
 
     return request.app.state.train_runs_cache.get("runs", compute)
 
@@ -156,6 +160,50 @@ def run_config(job_id: str, request: Request) -> dict:
 @router.get("/runs/{job_id}/result")
 def run_result(job_id: str, request: Request) -> dict:
     return _read(request, job_id, lambda job, run_dir: {"result": training.read_json(run_dir, "result.json")})
+
+
+# --- runs on the GPU host, by run name (any machine's runs, read-only) ---
+
+def _host_read(request: Request, name: str, read):
+    remote, why = get_remote(request)
+    try:
+        run_dir = training.host_run_dir(remote, name)
+        return read(run_dir)
+    except LookupError as e:
+        raise HTTPException(status_code=404, detail=str(e).capitalize()) from None
+    except RemoteError as e:
+        detail = f"GPU host not configured: {why}" if remote is None else f"GPU host unreachable: {e}"
+        raise HTTPException(status_code=503, detail=detail) from None
+
+
+@router.get("/host-runs/{name}/status")
+def host_run_status(name: str, request: Request) -> dict:
+    remote, _ = get_remote(request)
+    jobs = request.app.state.runner.store.list()
+    return _host_read(request, name, lambda run_dir: training.host_run_status(remote, name, jobs))
+
+
+@router.get("/host-runs/{name}/metrics")
+def host_run_metrics(name: str, request: Request, offset: int = Query(default=0, ge=0)) -> dict:
+    return _host_read(request, name, lambda run_dir: training.read_metrics(run_dir, offset))
+
+
+@router.get("/host-runs/{name}/checkpoints")
+def host_run_checkpoints(name: str, request: Request) -> dict:
+    remote, _ = get_remote(request)
+    return _host_read(request, name, lambda run_dir: {
+        "run_dir": run_dir.path, "host": remote.label if remote else None,
+        "checkpoints": training.read_json(run_dir, "checkpoints.json")})
+
+
+@router.get("/host-runs/{name}/config")
+def host_run_config(name: str, request: Request) -> dict:
+    return _host_read(request, name, lambda run_dir: {"config": training.read_json(run_dir, "config.json")})
+
+
+@router.get("/host-runs/{name}/result")
+def host_run_result(name: str, request: Request) -> dict:
+    return _host_read(request, name, lambda run_dir: {"result": training.read_json(run_dir, "result.json")})
 
 
 def runs_cache() -> TtlCache:

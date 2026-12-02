@@ -5,15 +5,16 @@ import { appendMetrics } from '../training/model';
 import type { Metric } from '../training/model';
 import TrainingCurves from './TrainingCurves';
 
-type Props = { jobId: string; fake: boolean };
+// runPath: the run's API base (runApiPath), by run name for runs on the GPU host.
+type Props = { runPath: string; fake: boolean };
 
-export default function CheckpointTrainingCurves({ jobId, fake }: Props) {
+export default function CheckpointTrainingCurves({ runPath, fake }: Props) {
   const [metrics, setMetrics] = useState<Metric[] | null>(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
     const controller = new AbortController();
-    loadMetrics(jobId, 0, controller.signal)
+    loadMetrics(runPath, 0, controller.signal)
       .then(page => {
         if (!controller.signal.aborted) setMetrics(appendMetrics([], page.metrics, Infinity));
       })
@@ -21,7 +22,7 @@ export default function CheckpointTrainingCurves({ jobId, fake }: Props) {
         if (!controller.signal.aborted) setError(errorMessage(reason));
       });
     return () => controller.abort();
-  }, [jobId]);
+  }, [runPath]);
 
   return <section className="checkpoint-training-curves" aria-label="Training curves">
     <h2>Training curves</h2>

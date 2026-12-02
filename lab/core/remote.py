@@ -49,6 +49,7 @@ DEFAULT_CONFIG = REPO_ROOT / "robot" / "configs" / "remote.yaml"
 MANIFEST_SCRIPT = Path(dataset_manifest.__file__).read_bytes()
 
 CONNECT_TIMEOUT_S = 10
+CATALOG_TIMEOUT_S = 30
 INCOMING = ".incoming"
 MANIFEST_SUFFIX = ".manifest.json"
 
@@ -66,6 +67,106 @@ for path in glob.glob(os.path.join(sys.argv[1], "*.manifest.json")):
         name = os.path.basename(path)[:-len(".manifest.json")]
         out[name] = {"fingerprint": data.get("fingerprint"), "synced_at": data.get("synced_at")}
 print(json.dumps(out))
+"""
+
+# What the host holds: run directories and dataset manifests, in one round trip.
+# Read-only and bounded: symlinks are skipped, only names a dataset/run name may
+# take are listed, and every file read is size-capped. argv: runs_dir datasets_dir.
+_CATALOG = b"""
+import json, os, re, stat, sys
+NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*$")
+MAX_RUN_FILE = 4 << 20
+MAX_MANIFEST = 64 << 20
+MAX_META = 4 << 20
+MAX_ENTRIES = 2000
+RUN_FILES = ("status.json", "config.json", "checkpoints.json", "result.json")
+
+def regular(path):
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    return st if stat.S_ISREG(st.st_mode) else None
+
+def read_json(path, cap):
+    st = regular(path)
+    if st is None:
+        return None, "unreadable: not a regular file" if os.path.lexists(path) else "missing"
+    if st.st_size > cap:
+        return None, "unreadable: larger than %d bytes" % cap
+    try:
+        with open(path, "rb") as f:
+            return json.loads(f.read(cap + 1).decode("utf-8")), None
+    except Exception as e:
+        return None, "unreadable: %s" % type(e).__name__
+
+def entries(directory):
+    try:
+        with os.scandir(directory) as it:
+            return sorted((e for e in it), key=lambda e: e.name)[:MAX_ENTRIES * 2]
+    except FileNotFoundError:
+        return []
+
+runs_dir, datasets_dir = sys.argv[1], sys.argv[2]
+runs = []
+for e in entries(runs_dir):
+    if len(runs) >= MAX_ENTRIES or not NAME.match(e.name) or e.is_symlink() or not e.is_dir(follow_symlinks=False):
+        continue
+    base = os.path.join(runs_dir, e.name)
+    if not (regular(os.path.join(base, "status.json")) or regular(os.path.join(base, "config.json"))):
+        continue
+    run = {"name": e.name, "files": {}, "errors": {}}
+    for name in RUN_FILES:
+        data, error = read_json(os.path.join(base, name), MAX_RUN_FILE)
+        run["files"][name] = data
+        if error:
+            run["errors"][name] = error
+    runs.append(run)
+
+def meta(root):
+    out = {}
+    if os.path.islink(root) or not os.path.isdir(root) or os.path.islink(os.path.join(root, "meta")):
+        return out
+    info, _ = read_json(os.path.join(root, "meta", "info.json"), MAX_META)
+    if isinstance(info, dict):
+        out["info"] = {k: info.get(k) for k in ("total_episodes", "total_frames", "fps", "robot_type", "codebase_version")}
+        features = info.get("features")
+        if isinstance(features, dict):
+            out["info"]["cameras"] = sorted(k[len("observation.images."):] for k in features
+                                            if isinstance(k, str) and k.startswith("observation.images."))
+    tasks_path = os.path.join(root, "meta", "tasks.jsonl")
+    st = regular(tasks_path)
+    if st is not None and st.st_size <= MAX_META:
+        tasks = []
+        try:
+            with open(tasks_path, encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line:
+                        task = json.loads(line).get("task")
+                        if isinstance(task, str):
+                            tasks.append(task)
+            out["tasks"] = tasks
+        except Exception:
+            pass
+    return out
+
+datasets = []
+suffix = ".manifest.json"
+for e in entries(datasets_dir):
+    name = e.name[:-len(suffix)]
+    if len(datasets) >= MAX_ENTRIES or not e.name.endswith(suffix) or not NAME.match(name):
+        continue
+    data, error = read_json(os.path.join(datasets_dir, e.name), MAX_MANIFEST)
+    entry = {"name": name, "error": error}
+    if isinstance(data, dict):
+        entry["manifest"] = {k: data.get(k) for k in ("fingerprint", "synced_at", "episodes", "frames",
+                                                         "total_bytes", "file_count", "tasks")}
+    elif error is None:
+        entry["error"] = "unreadable: expected a JSON object"
+    entry.update(meta(os.path.join(datasets_dir, name)))
+    datasets.append(entry)
+print(json.dumps({"runs": runs, "datasets": datasets}))
 """
 
 # Reads several small text files in one round trip; run remotely from stdin.
@@ -232,6 +333,10 @@ class Transport(ABC):
         """name -> {"fingerprint", "synced_at"} for every <name>.manifest.json."""
 
     @abstractmethod
+    def catalog(self, runs_dir: str, datasets_dir: str) -> dict:
+        """{"runs": [...], "datasets": [...]} read on the host in one round trip (_CATALOG)."""
+
+    @abstractmethod
     def manifest(self, root: str) -> dict:
         """dataset_manifest.describe() of a directory on the host."""
 
@@ -335,6 +440,11 @@ class SshTransport(Transport):
         cp = self._check(self.run(f"{shlex.quote(self.config.python)} - {shlex.quote(datasets_dir)}",
                                   input=_LIST_MANIFESTS), "list manifests")
         return _json_object(cp.stdout, "list manifests")
+
+    def catalog(self, runs_dir, datasets_dir):
+        cp = self._check(self.run(f"{shlex.quote(self.config.python)} - {shlex.join([runs_dir, datasets_dir])}",
+                                  input=_CATALOG, timeout=CATALOG_TIMEOUT_S), "read catalog")
+        return _json_object(cp.stdout, "read catalog")
 
     def manifest(self, root):
         # The configured interpreter, fed this checkout's dataset_manifest.py on
@@ -526,6 +636,16 @@ class LocalTransport(Transport):
         if cp.returncode != 0:
             raise RemoteError(f"list manifests failed: {cp.stderr.decode(errors='replace').strip()}")
         return _json_object(cp.stdout, "list manifests")
+
+    def catalog(self, runs_dir, datasets_dir):
+        try:
+            cp = subprocess.run([sys.executable, "-", runs_dir, datasets_dir], input=_CATALOG, capture_output=True,
+                                timeout=CATALOG_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            raise RemoteError(f"read catalog: no answer within {CATALOG_TIMEOUT_S} s") from None
+        if cp.returncode != 0:
+            raise RemoteError(f"read catalog failed: {cp.stderr.decode(errors='replace').strip()}")
+        return _json_object(cp.stdout, "read catalog")
 
     def manifest(self, root):
         cp = subprocess.run([sys.executable, "-", root], input=MANIFEST_SCRIPT, capture_output=True)

@@ -1,18 +1,17 @@
 import { hardwarePost, hardwareRequest } from './hardware';
 import type {
-  CheckpointEntry, CheckResult, Describe, Metric, RunStatusFile, RunState, RunSummary, TrainJob, TrainRequest,
+  CheckpointEntry, CheckResult, Describe, Metric, RunStatusFile, RunState, RunsResponse, TrainJob, TrainRequest,
 } from '../training/model';
 
 export type Targets = {
   local: boolean;
   ssh: { configured: boolean; reachable: boolean; host: string | null; message: string };
 };
-export type RunStatusResponse = { job: TrainJob; status: RunStatusFile | null; state: RunState };
+// job is null for a run on the GPU host that this machine did not start.
+export type RunStatusResponse = { job: TrainJob | null; status: RunStatusFile | null; state: RunState };
 export type CheckpointsResponse = {
   run_dir: string; host: string | null; checkpoints: { checkpoints: CheckpointEntry[]; updated_at: string } | null;
 };
-
-const run = (jobId: string) => `/api/train/runs/${encodeURIComponent(jobId)}`;
 
 export function loadDescribe(signal?: AbortSignal) {
   return hardwareRequest<Describe>('/api/train/describe', { signal });
@@ -49,23 +48,24 @@ export async function startTraining(request: TrainRequest): Promise<TrainJob> {
 }
 
 export function loadRuns(signal?: AbortSignal) {
-  return hardwareRequest<RunSummary[]>('/api/train/runs', { signal });
+  return hardwareRequest<RunsResponse>('/api/train/runs', { signal });
 }
 
-export function loadRunStatus(jobId: string, signal?: AbortSignal) {
-  return hardwareRequest<RunStatusResponse>(`${run(jobId)}/status`, { signal });
+// `run` is a base from runApiPath()/jobRunApiPath() in training/model.
+export function loadRunStatus(run: string, signal?: AbortSignal) {
+  return hardwareRequest<RunStatusResponse>(`${run}/status`, { signal });
 }
 
-export function loadMetrics(jobId: string, offset: number, signal?: AbortSignal) {
-  return hardwareRequest<{ metrics: Metric[]; offset: number }>(`${run(jobId)}/metrics?offset=${offset}`, { signal });
+export function loadMetrics(run: string, offset: number, signal?: AbortSignal) {
+  return hardwareRequest<{ metrics: Metric[]; offset: number }>(`${run}/metrics?offset=${offset}`, { signal });
 }
 
-export function loadCheckpoints(jobId: string, signal?: AbortSignal) {
-  return hardwareRequest<CheckpointsResponse>(`${run(jobId)}/checkpoints`, { signal });
+export function loadCheckpoints(run: string, signal?: AbortSignal) {
+  return hardwareRequest<CheckpointsResponse>(`${run}/checkpoints`, { signal });
 }
 
-export function loadRunConfig(jobId: string, signal?: AbortSignal) {
-  return hardwareRequest<{ config: Record<string, unknown> | null }>(`${run(jobId)}/config`, { signal });
+export function loadRunConfig(run: string, signal?: AbortSignal) {
+  return hardwareRequest<{ config: Record<string, unknown> | null }>(`${run}/config`, { signal });
 }
 
 export function loadJobLog(jobId: string, signal?: AbortSignal) {

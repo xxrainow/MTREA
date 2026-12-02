@@ -9,6 +9,7 @@ const model = await import(`data:text/javascript;base64,${Buffer.from(outputText
 const {
   initialForm, formGroups, toRequest, requestKey, canStart, runNameFrom, displayValue, isActiveState, stateLabel,
   appendMetrics, sortCheckpoints, checkpointId, parseCheckpointId, progressPercent, formatDuration,
+  runApiPath, jobRunApiPath, findRun,
 } = model;
 
 // The shape of `scripts/train.sh --describe` (docs/TRAINING_JOBS.md section 1).
@@ -125,4 +126,22 @@ test('progress and durations', () => {
   assert.equal(formatDuration(null), '—');
   assert.equal(formatDuration(45), '45 s');
   assert.equal(formatDuration(39200), '10 h 53 min');
+});
+
+test('host runs are addressed by run name, local runs by job id', () => {
+  const job = { id: 'j1' };
+  const host = { key: 'host:h0_pick_s0', host_run: 'h0_pick_s0', job: null };
+  const mine = { key: 'host:h0_mine', host_run: 'h0_mine', job };
+  const local = { key: 'job:j2', host_run: null, job: { id: 'j2' } };
+  assert.equal(runApiPath(host), '/api/train/host-runs/h0_pick_s0');
+  assert.equal(runApiPath(mine), '/api/train/host-runs/h0_mine');
+  assert.equal(runApiPath(local), jobRunApiPath('j2'));
+  assert.equal(runApiPath({ host_run: null, job: null }), null);
+  const runs = [host, mine, local];
+  // Train links by job id; Checkpoint by run key. Both find the same run.
+  assert.equal(findRun(runs, 'j1'), mine);
+  assert.equal(findRun(runs, 'host:h0_mine'), mine);
+  assert.equal(findRun(runs, 'host:h0_pick_s0'), host);
+  assert.equal(findRun(runs, 'nope'), undefined);
+  assert.deepEqual(parseCheckpointId(checkpointId('host:h0_pick_s0', 3000)), { jobId: 'host:h0_pick_s0', step: 3000 });
 });

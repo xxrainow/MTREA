@@ -135,11 +135,29 @@ export type TrainJob = {
     metadata?: Record<string, unknown>;
   };
 };
+// One run in GET /api/train/runs. Runs on the GPU host are keyed by run name
+// ("host:<name>") whichever machine started them; `job` is this machine's
+// controlling job, null for a run started elsewhere (read-only here).
 export type RunSummary = {
-  job: TrainJob;
+  key: string;
+  name: string;
+  run_dir: string;
+  // Set for runs listed by the GPU host: their files are read by this name.
+  host_run: string | null;
+  location: 'host' | 'local';
+  origin: 'this machine' | 'GPU host';
+  job: TrainJob | null;
   status: RunStatusFile | null;
   state: RunState;
   checkpoint_count: number | null;
+  fake: boolean;
+  unreachable: string | null;
+  errors: Record<string, string>;
+};
+export type RunsResponse = {
+  runs: RunSummary[];
+  host: string | null;
+  // Why the GPU host's runs are missing from the list, if they are.
   unreachable: string | null;
 };
 
@@ -361,7 +379,21 @@ export function sortCheckpoints(entries: CheckpointEntry[]): CheckpointEntry[] {
   return [...entries].sort((a, b) => b.step - a.step);
 }
 
-// "<job id>:<step>" links a checkpoint across pages; run identity is the job id.
+// API base for a run's files: by run name for runs on the GPU host, else by job id.
+export function runApiPath(run: Pick<RunSummary, 'host_run' | 'job'>): string | null {
+  if (run.host_run) return `/api/train/host-runs/${encodeURIComponent(run.host_run)}`;
+  return run.job ? jobRunApiPath(run.job.id) : null;
+}
+export function jobRunApiPath(jobId: string): string {
+  return `/api/train/runs/${encodeURIComponent(jobId)}`;
+}
+// A link names a run by its key, or by the job id Train knows it by.
+export function findRun<T extends Pick<RunSummary, 'key' | 'job'>>(runs: T[], id: string | null | undefined): T | undefined {
+  if (!id) return undefined;
+  return runs.find(r => r.key === id) ?? runs.find(r => r.job?.id === id);
+}
+
+// "<run key or job id>:<step>" links a checkpoint across pages.
 export function checkpointId(jobId: string, step: number): string {
   return `${jobId}:${step}`;
 }

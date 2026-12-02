@@ -12,10 +12,10 @@ from lab.core.dataset_joints import read_episode_joints
 from lab.core.datasets import dataset_root
 from lab.core.dataset_delete import archive_dataset
 from lab.core.hardware import HardwareBusy
-from lab.core.dataset_sync import remote_state, sendability, sync_command
+from lab.core.dataset_sync import remote_markers, remote_state, sendability, sync_command
 from lab.core.models import JobKind, JobSpec
 from lab.core.runner import JobConflict
-from lab.server.remote_api import get_remote
+from lab.server.remote_api import clear_host_caches, get_catalog, get_remote
 
 
 router = APIRouter(prefix="/api/datasets", tags=["datasets"])
@@ -24,6 +24,23 @@ router = APIRouter(prefix="/api/datasets", tags=["datasets"])
 @router.get("", response_model=list[DatasetSummary])
 def dataset_list(request: Request) -> list[DatasetSummary]:
     return list_datasets(request.app.state.data_base)
+
+
+@router.get("/gpu-host")
+def gpu_host_datasets(request: Request) -> dict:
+    """The GPU host's side of the list: markers for local datasets and datasets only on the host.
+
+    Host-only datasets can be trained on; browsing, edit, merge and delete need
+    a local copy. {"reachable", "host", "error", "markers", "host_only": [...]}.
+    """
+    catalog = get_catalog(request)
+    remote, _ = get_remote(request)
+    data_base = request.app.state.data_base
+    markers = remote_markers(remote, data_base, catalog)
+    local_real = {d.name for d in list_datasets(data_base) if d.backend == "real"}
+    host_only = [d.to_dict() for name, d in sorted(catalog.datasets.items()) if name not in local_real]
+    return {"reachable": catalog.reachable, "host": catalog.host, "error": catalog.error,
+            "markers": markers, "host_only": host_only}
 
 
 class MergeRequest(BaseModel):
@@ -217,7 +234,7 @@ def dataset_sync(backend: Backend, name: str, request: Request) -> dict:
             job = state.runner.submit(spec)
         except JobConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from None
-    state.remote_cache.clear()
+    clear_host_caches(request)
     return job.to_dict()
 
 

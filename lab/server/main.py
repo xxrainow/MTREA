@@ -73,6 +73,7 @@ def create_app(
         app.state.remote_config = remote_config
         app.state.remote_transport = remote_transport
         app.state.remote_cache = remote_api.TtlCache()
+        app.state.catalog_cache = remote_api.TtlCache(remote_api.CATALOG_CACHE_S)
         app.state.repo_root = repo_root
         app.state.train_runs_cache = train_api.runs_cache()
 

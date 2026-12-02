@@ -37,11 +37,14 @@ import sys
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from lab.core import dataset_manifest, paths
 from lab.core.datasets import Backend, list_datasets, validate_dataset_name
 from lab.core.remote import Remote, RemoteError, RemoteNotConfigured, TransferStopped, load_remote
+
+if TYPE_CHECKING:
+    from lab.core.catalog import Catalog
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MANIFEST_SCHEMA_VERSION = 1
@@ -51,7 +54,8 @@ MANIFEST_SCHEMA_VERSION = 1
 QUANTILE_FEATURES = ("observation.state", "action")
 NOT_SENT_FAKE = "not sent: fake"
 
-STATES = ("absent", "incoming", "synced", "different", "unknown")
+# on_host: the host holds it and this machine has no copy at all.
+STATES = ("absent", "incoming", "synced", "different", "on_host", "unknown")
 
 
 class NotSendable(RuntimeError):
@@ -121,6 +125,12 @@ def _cache(name: str, data_base: Optional[Path]) -> str:
     return str(paths.manifest_cache("real", name, data_base))
 
 
+def has_local_copy(name: str, data_base: Optional[Path] = None) -> bool:
+    """Whether this machine holds any real copy of the dataset (prepared or raw)."""
+    base = paths.root(data_base)
+    return any(p.is_dir() and not p.is_symlink() for p in (paths.dataset_dir(name, base), paths.raw_dir(base) / name))
+
+
 def remote_state(remote: Optional[Remote], backend: Backend, name: str,
                  data_base: Optional[Path] = None, not_configured: str = "") -> dict:
     """What the Datasets page shows for one dataset. Never hashes; at most one remote call."""
@@ -151,7 +161,10 @@ def remote_state(remote: Optional[Remote], backend: Backend, name: str,
         except (ValueError, KeyError, TypeError):
             out["message"] = "the remote manifest is unreadable"
             return out
-        if local is None:
+        if local is None and backend == "real" and not has_local_copy(name, data_base):
+            out["state"] = "on_host"
+            out["message"] = "on GPU host (no local copy)"
+        elif local is None:
             out["message"] = ("the local fingerprint has not been computed on this machine; "
                               "Sync computes it and checks the remote copy")
         else:
@@ -165,15 +178,20 @@ def remote_state(remote: Optional[Remote], backend: Backend, name: str,
     return out
 
 
-def remote_markers(remote: Optional[Remote], data_base: Optional[Path] = None) -> dict[str, str]:
-    """dataset id -> synced | different | not_synced | not_sent_fake | unknown, with one remote call."""
+def remote_markers(remote: Optional[Remote], data_base: Optional[Path] = None,
+                   catalog: Optional["Catalog"] = None) -> dict[str, str]:
+    """dataset id -> synced | different | not_synced | not_sent_fake | on_host | unknown.
+
+    Datasets only on the host appear as "real/<name>": on_host. One remote call
+    (the catalog), or none when the caller passes the catalog it already has.
+    """
+    from lab.core.catalog import read_catalog
+
     datasets = list_datasets(data_base)
-    manifests: Optional[dict] = None
-    if remote is not None:
-        try:
-            manifests = remote.transport.list_manifests(remote.remote_datasets_dir())
-        except RemoteError:
-            manifests = None
+    if catalog is None:
+        catalog = read_catalog(remote)
+    manifests = ({name: {"fingerprint": d.fingerprint} for name, d in catalog.datasets.items() if d.valid}
+                 if catalog.reachable else None)
     out = {}
     for d in datasets:
         if d.backend == "fake":
@@ -193,6 +211,10 @@ def remote_markers(remote: Optional[Remote], data_base: Optional[Path] = None) -
             out[d.id] = "unknown"
         else:
             out[d.id] = "synced" if local["fingerprint"] == entry.get("fingerprint") else "different"
+    local_real = {d.name for d in datasets if d.backend == "real"}
+    for name in manifests or {}:
+        if name not in local_real:
+            out[f"real/{name}"] = "on_host"
     return out
 
 

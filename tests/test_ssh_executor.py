@@ -50,7 +50,7 @@ class Scripted(Transport):
 
     # The rest of Transport is not used by the executor.
     ping = read_text = read_from = read_texts = write_text = makedirs = rename = None
-    probe = list_manifests = manifest = transfer = terminate = None
+    probe = list_manifests = catalog = manifest = transfer = terminate = None
 
 
 def make_runner(tmp_path: Path, transport: Transport) -> Runner:

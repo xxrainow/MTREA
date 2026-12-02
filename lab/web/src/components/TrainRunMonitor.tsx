@@ -3,7 +3,7 @@ import { loadJobLog, loadMetrics, loadRunStatus, stopJob } from '../api/training
 import type { RunStatusResponse } from '../api/training';
 import { errorMessage } from '../api/hardware';
 import {
-  appendMetrics, checkpointId, formatDuration, isActiveState, progressPercent, stateLabel,
+  appendMetrics, checkpointId, formatDuration, isActiveState, jobRunApiPath, progressPercent, stateLabel,
 } from '../training/model';
 import type { Metric } from '../training/model';
 import TrainingCurves from './TrainingCurves';
@@ -31,8 +31,8 @@ export default function TrainRunMonitor({ jobId, onNew, onOpenCheckpoint }: Prop
     async function poll() {
       try {
         const [next, page, tail] = await Promise.all([
-          loadRunStatus(jobId, controller.signal),
-          loadMetrics(jobId, offset.current, controller.signal),
+          loadRunStatus(jobRunApiPath(jobId), controller.signal),
+          loadMetrics(jobRunApiPath(jobId), offset.current, controller.signal),
           loadJobLog(jobId, controller.signal),
         ]);
         if (controller.signal.aborted) return;
@@ -40,7 +40,7 @@ export default function TrainRunMonitor({ jobId, onNew, onOpenCheckpoint }: Prop
         setRun(next);
         setMetrics(prev => appendMetrics(prev, page.metrics));
         setLog(tail.content);
-        setError(next.job.unreachable ? `GPU host unreachable: ${next.job.unreachable}. Status is kept as last known.` : '');
+        setError(next.job?.unreachable ? `GPU host unreachable: ${next.job.unreachable}. Status is kept as last known.` : '');
         if (isActiveState(next.state)) timer = window.setTimeout(poll, POLL_MS);
       } catch (reason) {
         if (controller.signal.aborted) return;
@@ -68,7 +68,7 @@ export default function TrainRunMonitor({ jobId, onNew, onOpenCheckpoint }: Prop
   const status = run?.status ?? null;
   const state = run?.state ?? 'starting';
   const active = isActiveState(state);
-  const spec = run?.job.spec;
+  const spec = run?.job?.spec;
   const fake = status?.fake ?? spec?.cmd.includes('--fake') ?? false;
   const target = spec?.executor === 'ssh' ? `GPU host · ${spec.host ?? ''}` : 'This machine';
   const total = status?.total_steps;
@@ -97,7 +97,7 @@ export default function TrainRunMonitor({ jobId, onNew, onOpenCheckpoint }: Prop
         <div><dt>Seconds per step</dt><dd>{status?.seconds_per_step ?? '—'}</dd></div>
         <div><dt>Last checkpoint</dt><dd>{lastCheckpoint === null ? 'None yet' : `Step ${lastCheckpoint.toLocaleString()}`}</dd></div>
         {status?.failure && <div><dt>Failure</dt><dd>{status.failure === 'oom' ? 'Out of memory' : 'Error · see the log'}</dd></div>}
-        {run?.job.exit_code != null && <div><dt>Exit code</dt><dd>{run.job.exit_code}</dd></div>}
+        {run?.job?.exit_code != null && <div><dt>Exit code</dt><dd>{run.job.exit_code}</dd></div>}
       </dl>
       <div className="train-actions">
         {status?.wandb_url && <a className="train-link-button" href={status.wandb_url} target="_blank" rel="noreferrer">Open in W&B</a>}

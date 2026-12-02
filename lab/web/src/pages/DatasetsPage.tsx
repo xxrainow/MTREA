@@ -7,8 +7,8 @@ import DatasetEditDialog from '../components/DatasetEditDialog';
 import DatasetMergeDialog from '../components/DatasetMergeDialog';
 import DatasetJointChart from '../components/DatasetJointChart';
 import DatasetRemotePanel from '../components/DatasetRemotePanel';
-import { loadRemoteMarkers } from '../api/remote';
-import type { RemoteMarker } from '../api/remote';
+import { loadGpuHostDatasets } from '../api/remote';
+import type { HostDataset, RemoteMarker } from '../api/remote';
 
 type Props = {
   initialDataset?: DatasetReference | null;
@@ -20,8 +20,11 @@ const markerLabels: Record<RemoteMarker, string> = {
   different: 'Different copy',
   not_synced: 'Not synced',
   not_sent_fake: 'Not sent: fake',
+  on_host: 'On GPU host',
   unknown: 'Unknown',
 };
+
+const HOST_ONLY_NOTE = 'Only on the GPU host: usable for training. Browsing, edit, merge and delete need a local copy.';
 
 function DatasetsPage({ initialDataset = null, onOpenJob }: Props) {
   const [datasets, setDatasets] = useState<DatasetSummary[]>([]);
@@ -35,6 +38,8 @@ function DatasetsPage({ initialDataset = null, onOpenJob }: Props) {
   const [deleteError, setDeleteError] = useState('');
   const [notice, setNotice] = useState('');
   const [markers, setMarkers] = useState<Record<string, RemoteMarker> | null>(null);
+  const [hostOnly, setHostOnly] = useState<HostDataset[]>([]);
+  const [hostError, setHostError] = useState('');
   const deleteBusy = useRef(false);
   const [mergeOpen, setMergeOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
@@ -58,13 +63,20 @@ function DatasetsPage({ initialDataset = null, onOpenJob }: Props) {
           setLoadedRevision(revision);
         }
       });
-    // Markers come from the GPU host; the list never waits for or fails on them.
-    loadRemoteMarkers(controller.signal)
+    // The GPU host's side comes separately; the local list never waits for or fails on it.
+    loadGpuHostDatasets(controller.signal)
       .then((next) => {
-        if (!controller.signal.aborted) setMarkers(next);
+        if (controller.signal.aborted) return;
+        setMarkers(next.reachable ? next.markers : null);
+        setHostOnly(next.host_only);
+        setHostError(next.reachable ? '' : next.error ?? 'GPU host unreachable');
       })
       .catch(() => {
-        if (!controller.signal.aborted) setMarkers(null);
+        if (!controller.signal.aborted) {
+          setMarkers(null);
+          setHostOnly([]);
+          setHostError('');
+        }
       });
     return () => controller.abort();
   }, [revision, selected]);
@@ -194,6 +206,7 @@ function DatasetsPage({ initialDataset = null, onOpenJob }: Props) {
             <h2>Collected datasets</h2>
             <span className="datasets-status">
               {datasets.length} {datasets.length === 1 ? 'dataset' : 'datasets'}
+              {hostOnly.length > 0 && ` · ${hostOnly.length} only on GPU host`}
             </span>
           </div>
           <div className="datasets-table-wrapper">
@@ -251,10 +264,47 @@ function DatasetsPage({ initialDataset = null, onOpenJob }: Props) {
                     </td>
                   </tr>
                 ))}
+                {hostOnly.map((dataset) => (
+                  <tr key={`host/${dataset.name}`} title={HOST_ONLY_NOTE}>
+                    <td>
+                      <span className="datasets-name-text">{dataset.name}</span>
+                    </td>
+                    <td>
+                      <span className="datasets-mode is-host">GPU HOST</span>
+                    </td>
+                    <td>{dataset.episodes ?? '—'}</td>
+                    <td>{dataset.frames ?? '—'}</td>
+                    <td>{dataset.error ? 'Needs attention' : 'Manifest'}</td>
+                    <td>
+                      <span className="datasets-remote-marker is-on_host">
+                        {markerLabels.on_host}
+                      </span>
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        className="datasets-button datasets-delete-button"
+                        disabled
+                        title={HOST_ONLY_NOTE}
+                        aria-label={`Delete ${dataset.name}: not available, only on the GPU host`}
+                      >
+                        Delete
+                      </button>
+                    </td>
+                  </tr>
+                ))}
               </tbody>
             </table>
           </div>
-          {!loading && !error && datasets.length === 0 && (
+          {hostError && (
+            <p className="datasets-note" role="status">
+              GPU host datasets unavailable: {hostError}
+            </p>
+          )}
+          {hostOnly.length > 0 && (
+            <p className="datasets-note">{HOST_ONLY_NOTE}</p>
+          )}
+          {!loading && !error && datasets.length === 0 && hostOnly.length === 0 && (
             <p className="datasets-empty">
               No collected datasets yet. Finish a recording in Collect, then
               return here.
