@@ -98,8 +98,10 @@ def test_start_poll_metrics_checkpoints_result(client):
     assert client.get(f"/api/train/runs/{job['id']}/result").json()["result"]["status"] == "done"
     assert client.get(f"/api/train/runs/{job['id']}/config").json()["config"]["fake"] is True
 
-    runs = client.get("/api/train/runs").json()
-    assert [(r["job"]["id"], r["state"], r["checkpoint_count"]) for r in runs] == [(job["id"], "done", 1)]
+    listing = client.get("/api/train/runs").json()
+    assert listing["unreachable"].startswith("GPU host not configured")  # shown, not "no runs"
+    assert [(r["job"]["id"], r["state"], r["checkpoint_count"], r["location"], r["origin"])
+            for r in listing["runs"]] == [(job["id"], "done", 1, "local", "this machine")]
     # the same name again: train.sh --check refuses a non-empty run directory
     again = client.post("/api/train/start", json=body())
     assert again.status_code == 409
@@ -140,5 +142,5 @@ def test_non_training_jobs_and_old_ledgers(base, tmp_path):
     with TestClient(create_app(base, remote_config=tmp_path / "no-remote.yaml")) as client:
         (job,) = client.get("/api/jobs").json()
         assert job["spec"]["run_dir"] is None and job["spec"]["host"] is None
-        assert client.get("/api/train/runs").json() == []  # no run directory, nothing to read
+        assert client.get("/api/train/runs").json()["runs"] == []  # no run directory, nothing to read
         assert client.get(f"/api/train/runs/{old['id']}/status").status_code == 404

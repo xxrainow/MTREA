@@ -217,12 +217,17 @@ class Counting(LocalTransport):
         super().__init__()
         self.calls = 0
 
-    def read_texts(self, paths):
+    def catalog(self, runs_dir, datasets_dir):
         self.calls += 1
-        return super().read_texts(paths)
+        return super().catalog(runs_dir, datasets_dir)
+
+    def read_texts(self, paths):
+        raise AssertionError("list_runs reads the catalog only")
 
 
-def test_list_runs_reads_all_ssh_runs_in_one_remote_call(tmp_path, remote):
+def test_list_runs_reads_all_host_runs_in_one_remote_call(tmp_path, remote):
+    from lab.core.catalog import read_catalog
+
     transport = Counting()
     remote = Remote(remote.config, transport)
     jobs = []
@@ -233,11 +238,12 @@ def test_list_runs_reads_all_ssh_runs_in_one_remote_call(tmp_path, remote):
         (run_dir / "checkpoints.json").write_text(json.dumps({"checkpoints": [{"step": 10}] * (i + 1)}))
         job = train_job(run_dir.as_posix(), JobStatus.DONE, Executor.SSH)
         job.id = f"j{i}"
+        job.started_at = job.submitted_at.replace(minute=i)
         jobs.append(job)
     jobs.append(Job(id="other", spec=JobSpec(kind=JobKind.SYNC, cmd="x")))
-    runs = training.list_runs(jobs, remote)
+    runs = training.list_runs(jobs, read_catalog(remote))
     assert transport.calls == 1
     assert [(r["job"]["id"], r["state"], r["checkpoint_count"]) for r in runs] == [
-        ("j0", "done", 1), ("j1", "done", 2), ("j2", "done", 3)]
-    unconfigured = training.list_runs(jobs, None)
+        ("j2", "done", 3), ("j1", "done", 2), ("j0", "done", 1)]
+    unconfigured = training.list_runs(jobs, read_catalog(None))
     assert {r["unreachable"] for r in unconfigured} == {"GPU host not configured"}

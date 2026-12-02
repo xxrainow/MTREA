@@ -10,7 +10,7 @@ from lab.core.executors.ssh import SshExecutor
 from lab.core.models import Executor, JobKind
 from lab.core.remote import RemoteError, RemoteNotConfigured
 from lab.core.runner import JobConflict
-from lab.server.remote_api import get_remote
+from lab.server.remote_api import get_catalog, get_remote
 
 
 router = APIRouter(prefix="/api/serve", tags=["serve"])
@@ -21,6 +21,9 @@ class ServeBody(BaseModel):
 
     target: Literal["ssh", "local"]
     mode: Literal["real", "hold"]
+    # ssh: the run on the GPU host. source_job_id (a local TRAIN job) is still
+    # accepted from older clients.
+    run: str | None = None
     source_job_id: str | None = None
     dataset_name: str | None = None
     
@@ -65,13 +68,9 @@ def start(body: ServeBody, request: Request) -> dict:
 
 @router.get("/checkpoints")
 def checkpoints(request: Request) -> dict:
-    remote, _ = get_remote(request)
-    state = request.app.state
-
-    with state.runner_lock:
-        jobs = state.runner.refresh()
-
-    return serving.checkpoint_options(jobs, remote)
+    # The local ledger only, no refresh: which runs this machine is still training.
+    jobs = request.app.state.runner.store.list()
+    return serving.checkpoint_options(get_catalog(request), jobs)
 
 @router.get("/sessions")
 def sessions(request: Request) -> list[dict]:
