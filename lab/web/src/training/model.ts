@@ -338,7 +338,7 @@ export function stateLabel(
     case 'failed':
       return failure === 'oom' ? 'Failed · Out of memory' : 'Failed';
     case 'ended_unknown':
-      return 'Ended · status unknown';
+      return 'Ended without a result (process gone)';
     default:
       return 'Unknown';
   }

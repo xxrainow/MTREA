@@ -268,6 +268,11 @@ function DatasetsPage({ initialDataset = null, onOpenJob }: Props) {
                   <tr key={`host/${dataset.name}`} title={HOST_ONLY_NOTE}>
                     <td>
                       <span className="datasets-name-text">{dataset.name}</span>
+                      <span className="datasets-host-tasks">
+                        {dataset.tasks === null ? 'Tasks unavailable'
+                          : dataset.tasks.length === 0 ? 'No tasks'
+                            : `${dataset.tasks.length === 1 ? 'Task' : 'Tasks'}: ${dataset.tasks.join(' · ')}`}
+                      </span>
                     </td>
                     <td>
                       <span className="datasets-mode is-host">GPU HOST</span>

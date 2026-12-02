@@ -1,0 +1,14 @@
+.gpu-in-use {
+  border-left: 3px solid var(--lab-accent);
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+}
+
+.gpu-in-use strong {
+  color: var(--lab-text);
+}
+
+.gpu-in-use ul {
+  margin: 4px 0;
+  padding-left: 18px;
+}

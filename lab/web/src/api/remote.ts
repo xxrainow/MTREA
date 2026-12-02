@@ -123,3 +123,30 @@ export async function loadSyncProgress(jobId: string, signal?: AbortSignal) {
   }
   return progress;
 }
+
+// A job holding the GPU on the host: a live lab job record, or a GPU process
+// the lab did not start ("unrecorded", with its command line).
+export type GpuHolder = {
+  kind: 'train' | 'norm_stats' | 'serve_policy' | 'unrecorded';
+  pid: number | null;
+  job_id: string | null;
+  label: string | null;
+  run_name: string | null;
+  run: string | null;
+  run_dir: string | null;
+  origin: string | null;
+  started_at: string | null;
+  cmd: string | null;
+};
+
+// GET /api/remote/gpu. known false: the host did not say, which is not "free".
+export type GpuStatus = {
+  known: boolean;
+  host: string | null;
+  error: string | null;
+  holders: GpuHolder[];
+};
+
+export function loadGpuStatus(signal?: AbortSignal) {
+  return hardwareRequest<GpuStatus>('/api/remote/gpu', { signal });
+}

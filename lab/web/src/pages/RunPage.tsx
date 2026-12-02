@@ -15,6 +15,7 @@ import { loadJobLog, stopJob } from '../api/training';
 import { validationStateLabels } from '../api/rolloutValidations';
 import type { RolloutResultTarget } from '../rollouts/results';
 
+import GpuInUse from '../components/GpuInUse';
 import RolloutPanel from '../components/RolloutPanel';
 import RolloutWorkspace from '../components/RolloutWorkspace';
 import { useRollouts } from '../hooks/useRollouts';
@@ -464,6 +465,8 @@ function RunPage({ onOpenResults }: { onOpenResults: (target: RolloutResultTarge
                 <option value="local">This machine · hold only</option>
               </select>
             </label>
+
+            {target === 'ssh' && <GpuInUse className="run-note gpu-in-use" />}
 
             <label className="run-field">
               Server mode

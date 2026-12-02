@@ -15,6 +15,8 @@ export type PolicyCheckpoint = {
   run_dir: string;
   // This machine's training job for the run; null when trained from another machine.
   job_id: string | null;
+  // "ended_unknown": its process is gone without result.json; its checkpoints no longer change.
+  state: string;
   step: number;
   label: string;
   path: string;

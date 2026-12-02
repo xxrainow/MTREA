@@ -12,6 +12,7 @@ import {
 } from '../training/model';
 import type { CheckResult, Describe, Param, TrainingForm } from '../training/model';
 import TrainRunMonitor from '../components/TrainRunMonitor';
+import GpuInUse from '../components/GpuInUse';
 import './TrainPage.css';
 
 type Props = {
@@ -191,6 +192,7 @@ function TrainPage({ form, setForm, jobId, onJobChange, onOpenCheckpoint, onOpen
       {form.target === 'ssh' && <>
         <label className="train-checkbox"><input type="checkbox" checked={form.fake} onChange={e => update({ fake: e.target.checked })} />Fake run on the GPU host (no GPU work; tests the remote path)</label>
         <p className="train-note">{!ssh ? 'Checking the GPU host…' : !ssh.configured ? `Not configured: ${ssh.message}` : ssh.reachable ? `Reachable · ${ssh.host}` : `Unreachable: ${ssh.message}`}</p>
+        {ssh?.configured && <GpuInUse className="train-note gpu-in-use" />}
       </>}
       {form.target === 'local' && <p className="train-note">This machine has no GPU for π0.5, so it runs fake training only: synthetic losses, placeholder checkpoints under data/fake/runs.</p>}
     </section>

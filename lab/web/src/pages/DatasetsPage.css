@@ -674,3 +674,11 @@
   text-decoration: underline;
   cursor: pointer;
 }
+
+.datasets-host-tasks {
+  display: block;
+  margin-top: 2px;
+  color: var(--lab-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
