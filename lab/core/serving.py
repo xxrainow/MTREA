@@ -49,8 +49,10 @@ def last_checkpoint(run_dir: str, checkpoints: object) -> dict | None:
 def checkpoint_options(catalog: Catalog, jobs: list[Job] | None = None) -> dict:
     """Last complete checkpoint of every real run on the GPU host, from the catalog.
 
-    Keyed by run name. A run still training (a local job says so, or its files
-    say running with no result.json) is left out: its `last` is about to move.
+    Keyed by run name. A run still training (this machine's job is active, or
+    a live job on the host trains it) is left out: its `last` is about to move.
+    A run whose files say running but whose process is gone ("ended_unknown")
+    is offered, marked, since its complete checkpoints will not change.
     """
     if catalog.error:
         return {"checkpoints": [], "errors": [catalog.error]}
@@ -59,7 +61,8 @@ def checkpoint_options(catalog: Catalog, jobs: list[Job] | None = None) -> dict:
         if run.fake:
             continue
         job = training.controlling_job(jobs or [], run.run_dir)
-        if job.is_active() if job else training.host_state(run.status, run.result) == "running":
+        state = training.live_state(job, run.status, run.result, run.run_dir, catalog)
+        if (job is not None and job.is_active()) or state == "running":
             continue
         if "checkpoints.json" in run.errors and run.errors["checkpoints.json"] != "missing":
             errors.append(f"{run.name}: checkpoints.json {run.errors['checkpoints.json']}")
@@ -68,7 +71,8 @@ def checkpoint_options(catalog: Catalog, jobs: list[Job] | None = None) -> dict:
         if last is None:
             continue
         options.append({"run": run.name, "run_dir": run.run_dir, "job_id": job.id if job else None,
-                        "label": run.name, "step": last["step"], "path": last["path"],
+                        "label": run.name + (" (ended without result)" if state == "ended_unknown" else ""),
+                        "state": state, "step": last["step"], "path": last["path"],
                         "checkpoint": last["checkpoint"]})
     return {"checkpoints": options, "errors": list(dict.fromkeys(errors))}
 
@@ -84,8 +88,13 @@ def _run_from_job(source_job_id: str, jobs: list[Job], remote: Remote) -> str:
     return posixpath.basename(run_dir)
 
 
-def chosen_checkpoint(run: str, remote: Remote, jobs: list[Job]) -> dict:
-    """Re-read the run's files on the host now and pick its last complete checkpoint, or refuse."""
+def chosen_checkpoint(run: str, remote: Remote, jobs: list[Job], catalog: Catalog | None = None) -> dict:
+    """Re-read the run's files on the host now and pick its last complete checkpoint, or refuse.
+
+    Liveness comes from the catalog's GPU jobs; without them, files saying
+    running are taken at their word. The GPU lock refuses the start anyway
+    while a training process is alive.
+    """
     try:
         reader = training.host_run_dir(remote, run)
     except LookupError:
@@ -106,7 +115,8 @@ def chosen_checkpoint(run: str, remote: Remote, jobs: list[Job]) -> dict:
     job = training.controlling_job(jobs, reader.path)
     status = files["status.json"] if isinstance(files["status.json"], dict) else None
     result = files["result.json"] if isinstance(files["result.json"], dict) else None
-    if job.is_active() if job else training.host_state(status, result) == "running":
+    state = training.live_state(job, status, result, reader.path, catalog)
+    if (job is not None and job.is_active()) or state == "running":
         raise ValueError(f"{run} is still training; serve it after it ends")
     last = last_checkpoint(reader.path, files["checkpoints.json"])
     if last is None:
@@ -124,6 +134,7 @@ def start(
     remote: Remote | None,
     data_base: Path,
     run: str | None = None,
+    catalog: Catalog | None = None,
 ) -> Job:
     """Start a policy server. ssh: `run` names a run on the GPU host (source_job_id,
     a local TRAIN job id, is still accepted from older clients)."""
@@ -153,7 +164,7 @@ def start(
             if not source_job_id:
                 raise ValueError("Select a complete last checkpoint from a real GPU training run")
             run = _run_from_job(source_job_id, jobs, remote)
-        chosen = chosen_checkpoint(run, remote, jobs)
+        chosen = chosen_checkpoint(run, remote, jobs, catalog)
 
         checkpoint = chosen["checkpoint"]
         base = remote.config.data_dir

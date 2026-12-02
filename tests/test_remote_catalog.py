@@ -160,11 +160,16 @@ def test_start_rereads_the_host_at_start_time(gpu, remote, second_machine):
                       runner=runner, remote=remote, data_base=second_machine)
 
 
-def test_running_host_run_is_not_offered(gpu, remote):
-    write_run(gpu, "still_going", status="running", result=False)
+def test_running_files_without_a_live_job_are_not_running(gpu, remote):
+    # Live and dead jobs are covered in test_host_gpu_lock.py; here nothing holds the GPU.
+    write_run(gpu, "killed", status="running", result=False)
     catalog = host_catalog.read_catalog(remote)
+    assert catalog.gpu_jobs == []
     (run,) = training.list_runs([], catalog)
-    assert run["state"] == "running" and run["origin"] == "GPU host"
+    assert run["state"] == "ended_unknown" and run["origin"] == "GPU host"
+    # Without GPU job information (an older catalog), the files' word stands.
+    catalog.gpu_jobs = None
+    assert training.list_runs([], catalog)[0]["state"] == "running"
     assert serving.checkpoint_options(catalog, [])["checkpoints"] == []
 
 
@@ -201,7 +206,7 @@ def test_local_job_is_merged_with_its_host_run(gpu, remote, second_machine):
 
 
 class Unreachable(LocalTransport):
-    def catalog(self, runs_dir, datasets_dir):
+    def catalog(self, runs_dir, datasets_dir, logs_dir=None):
         raise RemoteError("cannot reach lab@gpu: Connection timed out")
 
 
@@ -337,7 +342,7 @@ def test_api_lists_and_reads_host_runs_and_datasets(api, gpu, tmp_path, remote):
 def test_api_reports_an_unreachable_host(api, gpu, monkeypatch):
     write_run(gpu, "h0_pick_s0")
 
-    def down(self, runs_dir, datasets_dir):
+    def down(self, runs_dir, datasets_dir, logs_dir=None):
         raise RemoteError("cannot reach lab@gpu: Connection timed out")
 
     monkeypatch.setattr(LocalTransport, "catalog", down)

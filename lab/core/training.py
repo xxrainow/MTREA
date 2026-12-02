@@ -463,6 +463,26 @@ def host_state(status: Optional[dict], result: Optional[dict]) -> str:
     return "unknown"
 
 
+def live_state(job: Optional[Job], status: Optional[dict], result: Optional[dict], run_dir: str,
+               catalog: Optional[Catalog]) -> str:
+    """A host run's state, with "running" decided by a live process, not by its files.
+
+    status.json's updated_at changes only on events, so its age proves nothing.
+    With this machine's job: run_state (the runner polls that process). Without:
+    files that say "running" count only while the catalog lists a live job
+    training run_dir, or a training process the lab did not record. Otherwise
+    the process is gone without writing result.json (SIGKILL, container
+    restart): "ended_unknown". If the host could not list its GPU jobs, the
+    files' word stands.
+    """
+    if job is not None:
+        return run_state(job, status)
+    word = host_state(status, result)
+    if word == "running" and catalog is not None and catalog.gpu_known and not catalog.training_live(run_dir):
+        return "ended_unknown"
+    return word
+
+
 def _when(entry: dict) -> float:
     job, status = entry["job"] or {}, entry["status"] or {}
     for value in (job.get("started_at"), job.get("submitted_at"), status.get("started_at"), status.get("updated_at")):
@@ -508,7 +528,7 @@ def list_runs(jobs: list[Job], catalog: Catalog) -> list[dict]:
             "key": f"host:{run.name}", "name": run.name, "run_dir": run.run_dir, "host_run": run.name,
             "location": "host", "origin": "this machine" if job else "GPU host",
             "job": job.to_dict() if job else None, "status": run.status,
-            "state": run_state(job, run.status) if job else host_state(run.status, run.result),
+            "state": live_state(job, run.status, run.result, run.run_dir, catalog),
             "checkpoint_count": _count(run.checkpoints), "fake": run.fake,
             "unreachable": job.unreachable if job else None,
             "errors": {k: v for k, v in run.errors.items() if v != "missing"},
@@ -552,7 +572,7 @@ def host_run_dir(remote: Optional[Remote], name: str) -> "RemoteRunDir":
     return RemoteRunDir(remote, posixpath.join(remote.remote_runs_dir(), name))
 
 
-def host_run_status(remote: Optional[Remote], name: str, jobs: list[Job]) -> dict:
+def host_run_status(remote: Optional[Remote], name: str, jobs: list[Job], catalog: Optional[Catalog] = None) -> dict:
     """status.json of a host run (result.json and config.json in the same round trip) and its controlling job.
 
     Raises LookupError when the directory holds neither status.json nor config.json.
@@ -566,4 +586,4 @@ def host_run_status(remote: Optional[Remote], name: str, jobs: list[Job]) -> dic
     status = status if isinstance(status, dict) else None
     job = controlling_job(jobs, run_dir.path)
     return {"run": name, "run_dir": run_dir.path, "job": job.to_dict() if job else None, "status": status,
-            "state": run_state(job, status) if job else host_state(status, result if isinstance(result, dict) else None)}
+            "state": live_state(job, status, result if isinstance(result, dict) else None, run_dir.path, catalog)}

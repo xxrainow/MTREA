@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 from lab.core import paths
-from lab.core.executors.base import BaseExecutor, read_local_log
+from lab.core.executors.base import BaseExecutor, GpuBusy, read_local_log
 from lab.core.models import Executor, Job, JobKind, JobSpec, JobStatus
 from lab.core.remote import RemoteError
 from lab.core.store import JobStore
@@ -25,7 +25,9 @@ class JobConflict(RuntimeError):
 
 
 # Kinds that must not overlap with themselves. Train and norm_stats also
-# compete for the single GPU, so they exclude each other. One dataset sync at
+# compete for the single GPU, so they exclude each other. For GPU jobs on the
+# GPU host this is only a fast first check against this machine's ledger: the
+# host's GPU lock (lab/core/host_jobs.py) is the authority across machines. One dataset sync at
 # a time keeps the GPU host's .incoming/ free of concurrent writers.
 _EXCLUSIVE: dict[JobKind, set[JobKind]] = {
     JobKind.TRAIN: {
@@ -71,7 +73,12 @@ class Runner:
         job = Job(id=self._new_id(spec), spec=spec, git_commit=self._git_commit())
         job.log_path = str(paths.job_log(job.id, self.data_base))
         executor = self.executors[spec.executor]
-        job.pid = executor.start(spec, Path(job.log_path))
+        # Executors that write a job record on the host also record the commit.
+        extra = {"git_commit": job.git_commit} if getattr(executor, "records_jobs", False) else {}
+        try:
+            job.pid = executor.start(spec, Path(job.log_path), **extra)
+        except GpuBusy as e:
+            raise JobConflict(str(e)) from None
         job.status = JobStatus.RUNNING
         job.started_at = datetime.now()
         self.store.save(job)

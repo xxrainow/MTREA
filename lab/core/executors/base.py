@@ -45,3 +45,28 @@ def read_local_log(log_path: Path, tail_lines: int | None = None) -> str:
     if tail_lines is None:
         return text
     return "\n".join(text.splitlines()[-tail_lines:])
+
+
+class GpuBusy(RuntimeError):
+    """The GPU host refused a GPU job: another one holds the GPU. `holders` is what the host reported."""
+
+    def __init__(self, holders: list[dict]):
+        self.holders = holders
+        super().__init__(describe_holders(holders))
+
+
+def describe_holders(holders: list[dict]) -> str:
+    """e.g. "GPU busy: TRAIN h0_pick_s1 started from lab-a at 2026-12-02T01:00:00+00:00"."""
+    parts = []
+    for h in holders:
+        if h.get("kind") == "unrecorded":
+            parts.append(f"a GPU process the lab did not start (pid {h.get('pid')}: {h.get('cmd') or '?'})")
+            continue
+        name = h.get("run_name") or h.get("label") or h.get("job_id") or "?"
+        text = f"{str(h.get('kind') or 'job').upper()} {name}"
+        if h.get("origin"):
+            text += f" started from {h['origin']}"
+        if h.get("started_at"):
+            text += f" at {h['started_at']}"
+        parts.append(text)
+    return "GPU busy: " + ("; ".join(parts) if parts else "another job holds the GPU")
