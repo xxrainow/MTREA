@@ -170,6 +170,22 @@ Only deviations from ordinary Python practice are listed; the rest is standard.
   `<data_dir>/rollouts/serve/<session>/` are append-only records, like rollouts.
   The gripper is 0-100, not degrees. Physically swapped cameras cannot be detected:
   the protocol carries names and shapes only.
+- Checkpoint pull (`lab/core/checkpoint_sync.py`, a LOCAL `CHECKPOINT_PULL` job) is
+  dataset sync reversed: host -> this machine, staged in
+  `data/checkpoints/.incoming/<run>/<step>/<part>`, verified against
+  `dataset_manifest` hashed on the host, renamed into
+  `data/checkpoints/<run>/<step>/` and recorded in `checkpoint.manifest.json`
+  (immutable afterwards: a different fingerprint is refused, delete first). Parts:
+  model (`pretrained_model`) or full (+ `training_state`, only while the step keeps
+  it). The step's checkpoints.json entry must be complete and its path checked like
+  `serving.last_checkpoint`; a live run (local job active, or live host job / files
+  "running" with GPU jobs unknown) is refused, `ended_unknown` is allowed. Free space
+  (+5%) is checked before transfer. rsync pulls only off Windows with both sides
+  compatible; otherwise tar over ssh, unpacked by Python `tarfile` with the "data"
+  filter and regular files/dirs only (restarts after interruption). One big transfer
+  at a time on this machine: CHECKPOINT_PULL and SYNC exclude each other; it never
+  takes the GPU lock. Delete archives to `data/trash/checkpoints/`; nothing on the host
+  is changed. Serving a pulled checkpoint locally is not implemented.
 - Devices and Collect share the backend camera preview service. Page changes do not stop preview. A camera frame-read failure stops all preview cameras and exposes an error in status; reconnecting requires an explicit start.
 - Collect opens a dedicated recording workspace. Both modes have a 3-second preparation phase. Fake illustrations are explicitly simulated. Real web collection runs `lab.core.recording_worker` in the server's Python environment, wrapping installed LeRobot 0.6.0/0.6.1 recording hooks to report phase timing and publish existing observation frames. It retains LeRobot dataset writing/finalization. Temporary latest-frame IPC is bounded, JPEG encoding runs outside the control loop, stale frames are rejected, and files are removed after exit. Recording owns cameras exclusively; standalone preview is stopped before collection starts. CLI collection keeps its ordinary `lerobot-record` path. Real hardware end-to-end validation remains required.
 - Collect retains timed episode/reset settings, with no separate manual mode. Real recording controls can end preparation, recording, or reset early through the command API and temporary command-file IPC; Fake simulates the same phase advances with an in-memory event and writes metadata only. During recording, Discard & retry confirms discarding the current unsaved take, runs reset, and repeats the same episode without changing previously saved data. Real recording uses LeRobot's rerecord flag and buffer cleanup; Fake omits the discarded take from metadata. Every phase has a new phase_id, required by commands, so stale requests and button locks do not carry into a repeated attempt even with zero reset duration. A queued response is not execution confirmation; the web waits for the reported phase ID to change before allowing another command. Web collection saves successful episodes before reset in both backends; the real adapter defers LeRobot's normal reset call until native saving succeeds. Retry still resets without saving the discarded take. Fake simulates one second of saving latency so status polling can display Saving; stop interrupts this delay but still completes the pending metadata save. Real saving has no artificial delay. Reset keeps its timer and Start shortcut; the last successful episode skips reset. CLI collection retains LeRobot's original order. Whole-session stop remains separate.

@@ -5,7 +5,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from lab.core import training
+from lab.core import checkpoint_sync, training
 from lab.core.executors.ssh import SshExecutor
 from lab.core.models import Executor, Job
 from lab.core.remote import RemoteError
@@ -130,7 +130,13 @@ def runs(request: Request) -> dict:
         with request.app.state.runner_lock:
             jobs = request.app.state.runner.refresh()
         catalog = get_catalog(request)
-        return {"runs": training.list_runs(jobs, catalog), "host": catalog.host, "unreachable": catalog.error}
+        runs = training.list_runs(jobs, catalog)
+        local = checkpoint_sync.local_index(request.app.state.data_base)
+        for run in runs:
+            # Checkpoints of this host run already copied to this machine (by fingerprint).
+            steps = local.get(run["host_run"], {}) if run["host_run"] else {}
+            run["local_checkpoints"] = sum(1 for e in steps.values() if e["state"] == "on_this_machine")
+        return {"runs": runs, "host": catalog.host, "unreachable": catalog.error}
 
     return request.app.state.train_runs_cache.get("runs", compute)
 
@@ -191,10 +197,14 @@ def host_run_metrics(name: str, request: Request, offset: int = Query(default=0,
 
 @router.get("/host-runs/{name}/checkpoints")
 def host_run_checkpoints(name: str, request: Request) -> dict:
+    """checkpoints.json as the host wrote it, plus "local": step -> this machine's copy
+    (lab.core.checkpoint_sync.local_checkpoints entry), for steps pulled or partially pulled."""
     remote, _ = get_remote(request)
+    local = checkpoint_sync.local_index(request.app.state.data_base).get(name, {})
     return _host_read(request, name, lambda run_dir: {
         "run_dir": run_dir.path, "host": remote.label if remote else None,
-        "checkpoints": training.read_json(run_dir, "checkpoints.json")})
+        "checkpoints": training.read_json(run_dir, "checkpoints.json"),
+        "local": {str(step): entry for step, entry in local.items()}})
 
 
 @router.get("/host-runs/{name}/config")

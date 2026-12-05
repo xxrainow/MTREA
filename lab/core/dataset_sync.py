@@ -254,10 +254,11 @@ class _Progress:
         self.percent(100 if total == 0 else done * 100 // total)
 
 
-def _differences(local: list, remote: list, limit: int = 5) -> list[str]:
+def _differences(local: list, remote: list, limit: int = 5, where: str = "on the GPU host") -> list[str]:
+    """How `remote` (the copy, `where`) differs from `local` (the source)."""
     a, b = {e[0]: e for e in local}, {e[0]: e for e in remote}
-    out = [f"missing on the GPU host: {p}" for p in sorted(a.keys() - b.keys())]
-    out += [f"extra on the GPU host: {p}" for p in sorted(b.keys() - a.keys())]
+    out = [f"missing {where}: {p}" for p in sorted(a.keys() - b.keys())]
+    out += [f"extra {where}: {p}" for p in sorted(b.keys() - a.keys())]
     out += [f"content differs: {p}" for p in sorted(a.keys() & b.keys()) if a[p] != b[p]]
     return out[:limit]
 
