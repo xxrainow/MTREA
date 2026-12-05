@@ -9,6 +9,8 @@ arguments (they never import lab). Same layout on both machines.
       datasets/    converted, validated training sets
       norm_stats/  per-dataset normalisation statistics
       runs/        one dir per training run: config, metrics.jsonl, checkpoints
+      checkpoints/ checkpoints pulled from the GPU host: <run>/<step>/ (immutable),
+                   .incoming/<run>/<step>/ while a pull is staged
       rollouts/    policy executions on the real robot (append-only)
       jobs/        runner ledger (jobs.jsonl)
       logs/        captured stdout/stderr, one file per job
@@ -27,6 +29,7 @@ SUBDIRS = (
     "datasets",
     "norm_stats",
     "runs",
+    "checkpoints",
     "rollouts",
     "jobs",
     "logs",
@@ -112,3 +115,22 @@ def manifest_cache(backend: str, name: str, base: Path | None = None) -> Path:
 
 def dataset_trash_dir(base: Path | None = None) -> Path:
     return root(base) / "trash" / "datasets"
+
+
+def checkpoints_dir(base: Path | None = None) -> Path:
+    """Checkpoints pulled from the GPU host; see lab/core/checkpoint_sync.py."""
+    return root(base) / "checkpoints"
+
+
+def checkpoint_dir(run: str, step: int, base: Path | None = None) -> Path:
+    """A pulled checkpoint: pretrained_model/ [, training_state/] and checkpoint.manifest.json."""
+    return checkpoints_dir(base) / run / str(step)
+
+
+def checkpoint_incoming_dir(run: str, step: int, base: Path | None = None) -> Path:
+    """Staging for a pull of <run>/<step>; kept across interruptions so a retry resumes."""
+    return checkpoints_dir(base) / ".incoming" / run / str(step)
+
+
+def checkpoint_trash_dir(base: Path | None = None) -> Path:
+    return root(base) / "trash" / "checkpoints"

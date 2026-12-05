@@ -24,6 +24,8 @@ class JobKind(str, Enum):
     ROLLOUT = "rollout"
     CONVERT = "convert"
     SYNC = "sync"
+    # A checkpoint copied from the GPU host to this machine (lab.core.checkpoint_sync).
+    CHECKPOINT_PULL = "checkpoint_pull"
     MERGE = "merge"
     EDIT = "edit"
 

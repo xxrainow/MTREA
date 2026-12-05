@@ -28,7 +28,9 @@ class JobConflict(RuntimeError):
 # compete for the single GPU, so they exclude each other. For GPU jobs on the
 # GPU host this is only a fast first check against this machine's ledger: the
 # host's GPU lock (lab/core/host_jobs.py) is the authority across machines. One dataset sync at
-# a time keeps the GPU host's .incoming/ free of concurrent writers.
+# a time keeps the GPU host's .incoming/ free of concurrent writers. A checkpoint pull is
+# the reverse transfer: one big transfer on this machine at a time, sync or pull. It is not
+# a GPU job and never takes the host's GPU lock.
 _EXCLUSIVE: dict[JobKind, set[JobKind]] = {
     JobKind.TRAIN: {
         JobKind.TRAIN, JobKind.NORM_STATS, JobKind.SERVE_POLICY,
@@ -40,7 +42,8 @@ _EXCLUSIVE: dict[JobKind, set[JobKind]] = {
         JobKind.TRAIN, JobKind.NORM_STATS, JobKind.SERVE_POLICY,
     },
     JobKind.POLICY_TUNNEL: {JobKind.POLICY_TUNNEL},
-    JobKind.SYNC: {JobKind.SYNC},
+    JobKind.SYNC: {JobKind.SYNC, JobKind.CHECKPOINT_PULL},
+    JobKind.CHECKPOINT_PULL: {JobKind.CHECKPOINT_PULL, JobKind.SYNC},
     JobKind.MERGE: {JobKind.MERGE, JobKind.EDIT},
     JobKind.EDIT: {JobKind.EDIT, JobKind.MERGE},
     JobKind.ROLLOUT: {JobKind.ROLLOUT},
