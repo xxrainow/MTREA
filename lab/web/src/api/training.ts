@@ -1,4 +1,5 @@
 import { hardwarePost, hardwareRequest } from './hardware';
+import type { LocalCheckpoint } from './checkpoints';
 import type {
   CheckpointEntry, CheckResult, Describe, Metric, RunStatusFile, RunState, RunsResponse, TrainJob, TrainRequest,
 } from '../training/model';
@@ -11,6 +12,8 @@ export type Targets = {
 export type RunStatusResponse = { job: TrainJob | null; status: RunStatusFile | null; state: RunState };
 export type CheckpointsResponse = {
   run_dir: string; host: string | null; checkpoints: { checkpoints: CheckpointEntry[]; updated_at: string } | null;
+  // Host runs only: step -> this machine's copy, for steps pulled or partly pulled.
+  local?: Record<string, LocalCheckpoint>;
 };
 
 export function loadDescribe(signal?: AbortSignal) {

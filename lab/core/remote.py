@@ -1,8 +1,8 @@
 """The GPU host over SSH: configuration, command construction, transports.
 
 This is the only module that builds ssh, rsync or tar-over-ssh command lines.
-Everything that touches the GPU host (dataset sync, the SSH job executor,
-reading run files back) goes through it, so quoting and connection options
+Everything that touches the GPU host (dataset sync, checkpoint pull, the SSH
+job executor, reading run files back) goes through it, so quoting and connection options
 live in one place.
 
     remote = load_remote()                       # robot/configs/remote.yaml
@@ -32,6 +32,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import threading
 from abc import ABC, abstractmethod
 from collections import deque
@@ -381,6 +382,14 @@ class Transport(ABC):
     def transfer(self, local_root: Path, dest: str, progress: Progress, log: Log) -> str:
         """Make `dest` (inside .incoming/) an exact copy of local_root. Returns the method used."""
 
+    def pull(self, src: str, local_dest: Path, total_bytes: int, progress: Progress, log: Log) -> str:
+        """Make local_dest (inside a local .incoming/) a copy of the host directory src.
+
+        The reverse of transfer(). Resumable where the method allows; the caller
+        verifies the result against the host's manifest. Returns the method used.
+        """
+        raise NotImplementedError(f"{type(self).__name__} cannot pull")
+
     @abstractmethod
     def terminate(self) -> None:
         """Stop a running transfer from a signal handler."""
@@ -392,6 +401,13 @@ def _require_incoming(dest: str) -> None:
     if p.parent.name != INCOMING:
         raise ValueError(f"refusing to replace {dest}: not inside {INCOMING}/")
     validate_dataset_name(p.name)
+
+
+def _require_local_incoming(dest: Path) -> None:
+    # The only local paths a pull deletes inside or replaces: below some .incoming/.
+    dest = Path(dest)
+    if not dest.is_absolute() or ".." in dest.parts or INCOMING not in dest.parent.parts:
+        raise ValueError(f"refusing to replace {dest}: not inside {INCOMING}/")
 
 
 class SshTransport(Transport):
@@ -515,7 +531,8 @@ class SshTransport(Transport):
                  and self._rsync_compatible(local=True))
         remote = (self.remote_has("rsync") and self._rsync_compatible(local=False)) if local else False
         if local and remote:
-            self._rsync(local_root, dest, progress)
+            self.makedirs(posixpath.dirname(dest))
+            self._rsync(self.rsync_argv(local_root, dest), progress)
             return "rsync"
         missing = "this machine" if not local else "the GPU host"
         log(f"rsync with the required options (-s, --info=progress2) is not available on {missing}; "
@@ -532,9 +549,34 @@ class SshTransport(Transport):
                 "-e", shlex.join(self.config.ssh_options()),
                 f"{local_root.as_posix().rstrip('/')}/", f"{self.config.user}@{self.config.host}:{dest}/"]
 
-    def _rsync(self, local_root: Path, dest: str, progress: Progress) -> None:
-        self.makedirs(posixpath.dirname(dest))
-        proc = self._start(self.rsync_argv(local_root, dest), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    def pull(self, src, local_dest, total_bytes, progress, log):
+        _require_local_incoming(local_dest)
+        # Same rule as transfer(): rsync never gets a Windows path ("C:\\..." reads
+        # as host "C"), so Windows machines use the tar path.
+        local = (os.name != "nt" and shutil.which("rsync") is not None
+                 and self._rsync_compatible(local=True))
+        remote = (self.remote_has("rsync") and self._rsync_compatible(local=False)) if local else False
+        if local and remote:
+            local_dest.mkdir(parents=True, exist_ok=True)
+            self._rsync(self.rsync_pull_argv(src, local_dest), progress)
+            return "rsync"
+        missing = "this machine" if not local else "the GPU host"
+        log(f"rsync with the required options (-s, --info=progress2) is not available on {missing}; "
+            "falling back to tar over ssh "
+            "(not resumable: an interrupted transfer starts over)")
+        self._tar_pull(src, local_dest, total_bytes, progress)
+        return "tar"
+
+    def rsync_pull_argv(self, src: str, local_dest: Path) -> list[str]:
+        # The mirror of rsync_argv: the host path is the source. --delete acts only
+        # inside local_dest (.incoming/.../<part>), dropping leftovers of an earlier
+        # attempt so a resume converges on the same source.
+        return ["rsync", "-a", "--partial", "--delete", "-s", "--info=progress2",
+                "-e", shlex.join(self.config.ssh_options()),
+                f"{self.config.user}@{self.config.host}:{src.rstrip('/')}/", f"{local_dest.as_posix().rstrip('/')}/"]
+
+    def _rsync(self, argv: list[str], progress: Progress) -> None:
+        proc = self._start(argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         tail: deque[str] = deque(maxlen=10)
         percent = re.compile(rb"\s(\d{1,3})%\s")
         buf = b""
@@ -582,6 +624,50 @@ class SshTransport(Transport):
             message = b"".join(errors).decode("utf-8", "replace").strip().splitlines()
             raise RemoteError(f"tar over ssh failed (local tar {rc_reader}, remote {rc_writer}): "
                               f"{message[-1] if message else 'no message'}")
+        progress(100)
+
+    def _tar_pull(self, src: str, local_dest: Path, total_bytes: int, progress: Progress) -> None:
+        """tar on the host streamed over ssh, unpacked here with tarfile (no local tar needed).
+
+        The stream is host data: only regular files and directories are
+        accepted, and the "data" filter refuses absolute paths, ".." and
+        anything that would land outside local_dest.
+        """
+        reader = self._start(self._argv(f"tar -C {shlex.quote(src)} -cf - ."), stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE)
+        errors: list[bytes] = []
+        drain = threading.Thread(target=lambda: errors.append(reader.stderr.read()), daemon=True)
+        drain.start()
+        total = max(1, total_bytes)
+        stream = _CountingReader(reader.stdout, lambda n: progress(min(99, n * 100 // total)))
+        failure: Optional[str] = None
+        completed = False
+        try:
+            if local_dest.exists():
+                shutil.rmtree(local_dest)  # tar does not resume: start over
+            local_dest.mkdir(parents=True)
+            with tarfile.open(fileobj=stream, mode="r|") as archive:
+                for member in archive:
+                    if self._stopped:
+                        raise TransferStopped("stopped")
+                    if not (member.isfile() or member.isdir()):
+                        failure = f"refusing {member.name!r} from the GPU host: not a regular file or directory"
+                        break
+                    archive.extract(member, local_dest, filter="data")
+            completed = failure is None
+        except tarfile.TarError as e:
+            failure = f"unreadable tar stream: {e}"
+        finally:
+            if not completed:  # refused, failed or stopped: do not wait for the rest of the stream
+                reader.terminate()
+            rc = reader.wait()
+            drain.join(timeout=5)
+            self._finish(reader)
+        if failure is None and rc != 0:
+            message = b"".join(errors).decode("utf-8", "replace").strip().splitlines()
+            failure = f"remote tar exited {rc}: {message[-1] if message else 'no message'}"
+        if failure is not None:
+            raise RemoteError(f"tar over ssh failed: {failure}")
         progress(100)
 
     def _start(self, argv: list[str], **kwargs) -> subprocess.Popen:
@@ -694,7 +780,15 @@ class LocalTransport(Transport):
 
     def transfer(self, local_root, dest, progress, log):
         _require_incoming(dest)
-        dest_root = Path(dest)
+        self._mirror(Path(local_root), Path(dest), progress)
+        return "local"
+
+    def pull(self, src, local_dest, total_bytes, progress, log):
+        _require_local_incoming(local_dest)
+        self._mirror(Path(src), Path(local_dest), progress)
+        return "local"
+
+    def _mirror(self, local_root: Path, dest_root: Path, progress: Progress) -> None:
         dest_root.mkdir(parents=True, exist_ok=True)
         rows = dataset_manifest.listing(str(local_root))
         total = max(1, sum(size for _, size, _ in rows))
@@ -720,10 +814,22 @@ class LocalTransport(Transport):
             if path.is_file() and rel not in wanted:
                 path.unlink()
         progress(100)
-        return "local"
 
     def terminate(self):
         self._stopped = True
+
+
+class _CountingReader:
+    """A read-only stream that reports how many bytes passed through it."""
+
+    def __init__(self, raw, on_bytes: Callable[[int], None]):
+        self.raw, self.on_bytes, self.count = raw, on_bytes, 0
+
+    def read(self, size: int = -1) -> bytes:
+        chunk = self.raw.read(size)
+        self.count += len(chunk)
+        self.on_bytes(self.count)
+        return chunk
 
 
 def _json_object(raw: bytes, what: str) -> dict:

@@ -100,7 +100,7 @@ function App() {
           onOpenDatasets={() => navigate('Datasets')}
         />
       ) : activePage === 'Checkpoint' ? (
-        <CheckpointPage selectedId={checkpointToOpen} onSelect={setCheckpointToOpen} />
+        <CheckpointPage selectedId={checkpointToOpen} onSelect={setCheckpointToOpen} onOpenJob={openJob} />
       ) : activePage === 'Run & Evaluate' ? (
         <RunPage onOpenResults={openResults} />
       ) : activePage === 'Rollout results' ? (

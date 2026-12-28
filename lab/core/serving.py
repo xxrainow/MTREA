@@ -23,26 +23,40 @@ def command(argv: list[str]) -> str:
         return subprocess.list2cmdline(argv)
     return shlex.join(argv)
 
-def last_checkpoint(run_dir: str, checkpoints: object) -> dict | None:
-    """The complete `last` entry of checkpoints.json with its path checked to stay inside run_dir.
+def checkpoint_path(run_dir: str, entry: object) -> dict | None:
+    """{"step", "path", "dir"} of one checkpoints.json entry, or None if its step or path is invalid.
 
-    checkpoints.json comes from the host and is data: an absolute path, "..", or
-    anything that normalizes outside the run directory is refused.
+    checkpoints.json comes from the host and is data: an absolute path, "..", a
+    backslash, or anything that normalizes outside the run directory is refused.
+    dir is the checkpoint's step directory on the host.
     """
+    if not isinstance(entry, dict):
+        return None
+    path, step = entry.get("path"), entry.get("step")
+    if not isinstance(path, str) or not path or "\\" in path or isinstance(step, bool) or not isinstance(step, int):
+        return None
+    if step < 0:
+        return None
+    relative = PurePosixPath(path)
+    if relative.is_absolute() or ".." in relative.parts:
+        return None
+    step_dir = posixpath.normpath(posixpath.join(run_dir, str(relative)))
+    if not step_dir.startswith(run_dir.rstrip("/") + "/"):
+        return None
+    return {"step": step, "path": str(relative), "dir": step_dir}
+
+
+def last_checkpoint(run_dir: str, checkpoints: object) -> dict | None:
+    """The complete `last` entry of checkpoints.json with its path checked to stay inside run_dir."""
     entries = checkpoints.get("checkpoints") if isinstance(checkpoints, dict) else None
     for entry in entries if isinstance(entries, list) else []:
         if not isinstance(entry, dict) or not entry.get("last") or not entry.get("complete"):
             continue
-        path, step = entry.get("path"), entry.get("step")
-        if not isinstance(path, str) or not path or "\\" in path or isinstance(step, bool) or not isinstance(step, int):
+        checked = checkpoint_path(run_dir, entry)
+        if checked is None:
             continue
-        relative = PurePosixPath(path)
-        if relative.is_absolute() or ".." in relative.parts:
-            continue
-        model = posixpath.normpath(posixpath.join(run_dir, str(relative), "pretrained_model"))
-        if not model.startswith(run_dir.rstrip("/") + "/"):
-            continue
-        return {"step": step, "path": str(relative), "checkpoint": model}
+        return {"step": checked["step"], "path": checked["path"],
+                "checkpoint": posixpath.join(checked["dir"], "pretrained_model")}
     return None
 
 

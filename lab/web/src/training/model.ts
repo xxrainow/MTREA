@@ -150,6 +150,8 @@ export type RunSummary = {
   status: RunStatusFile | null;
   state: RunState;
   checkpoint_count: number | null;
+  // Checkpoints of this host run already on this machine (verified by fingerprint).
+  local_checkpoints?: number;
   fake: boolean;
   unreachable: string | null;
   errors: Record<string, string>;

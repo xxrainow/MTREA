@@ -301,3 +301,37 @@ contract; `lab/core/executors/ssh.py` runs GPU-host jobs.
 - Train and Run & Evaluate show "GPU in use" from `GET /api/remote/gpu`
   (`{"known", "host", "error", "holders"}`): kind, run or session name, origin
   machine and start time. Stopping another machine's job is not available.
+
+## 10. Pulling a checkpoint to another machine
+
+Checkpoints stay on the GPU host. lab can copy one to the machine it runs on
+(`lab/core/checkpoint_sync.py`, the Checkpoint page's "Download to this
+machine"); research/train.py's files and layout are unchanged by it.
+
+- Request: run name, step, and part: `model` (`pretrained_model/`) or `full`
+  (`pretrained_model/` + `training_state/`, only while checkpoints.json says
+  `has_training_state`; kept steps are weights-only after pruning).
+- Source: `<data_dir>/runs/<run>/<path from checkpoints.json>/<part>`. The entry
+  must be `complete`, and its path relative, without `..`, normalizing inside the
+  run directory (the check `serving.last_checkpoint` uses).
+- Refused while the run is live: a local TRAIN job is active, or the host's GPU
+  jobs train it (or files say `running` and the host cannot list its jobs).
+  Pruning may delete or slim checkpoints during a copy. `ended_unknown`, `done`,
+  `stopped` and `failed` runs are allowed.
+- The host hashes each part (`dataset_manifest.py` from stdin); the copy is
+  staged under `data/checkpoints/.incoming/<run>/<step>/<part>`, hashed locally,
+  and must match before it is renamed into `data/checkpoints/<run>/<step>/<part>`.
+  `checkpoint.manifest.json` records run, step, parts, fingerprint (all parts'
+  files as `<part>/<relpath>`), file count, bytes, host, source path, pull time,
+  config.json essentials (method, seed, dataset, base, training commit) and lab's
+  commit. A local copy is immutable: the same fingerprint is "already pulled", a
+  different one is refused.
+- Job protocol: `PROGRESS phase=hash|check|transfer|verify percent=<n>`,
+  `PULLED fingerprint=<sha256> path=<dir> already=true|false`; exit 0, 1 failed,
+  2 refused, 143 stopped (the staged copy resumes on the next pull).
+- API: `POST /api/checkpoints/pull {run, step, part}` -> job; `GET
+  /api/checkpoints/local` -> `{"checkpoints", "jobs"}`; `DELETE
+  /api/checkpoints/local/<run>/<step>?which=copy|partial` archives to
+  `data/trash/checkpoints/`. `GET /api/train/host-runs/<name>/checkpoints`
+  carries `local` (step -> this machine's copy) and `/api/train/runs` entries
+  carry `local_checkpoints`.

@@ -19,6 +19,7 @@ from lab.server import collection_api
 from lab.server import datasets_api
 from lab.server import remote_api
 from lab.server import train_api
+from lab.server import checkpoints_api
 from lab.server import serve_api
 from lab.server import rollout_api
 from lab.server import rollout_validation_api
@@ -114,6 +115,7 @@ def create_app(
     application.include_router(datasets_api.router)
     application.include_router(remote_api.router)
     application.include_router(train_api.router)
+    application.include_router(checkpoints_api.router)
     application.include_router(serve_api.router)
     application.include_router(rollout_api.router)
     application.include_router(rollout_validation_api.router)
