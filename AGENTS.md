@@ -288,9 +288,15 @@ review; nobody pushes to main directly.
   (1 after policy failure, otherwise 0). Initialization failure exits 1. Never
   route ordinary Stop through Runner's terminate/kill escalation. Session metadata
   is persisted before device construction. The real factory imports RobotClient
-  under the trial directory for logs and refuses absent/mismatched calibration
-  without prompting. Fake-client and subprocess signal tests cover process
-  ownership; actual hold transport is covered below. No real hardware has been opened.
+  under the trial directory for logs and refuses absent calibration without
+  prompting. When motor calibration differs, it reapplies the saved calibration
+  and rechecks the motor values before native connect continues to cameras and
+  configure; write/read errors or a persistent mismatch abort initialization.
+  Already matching calibration is not rewritten. Synthetic factory tests cover
+  missing/matching/restored/persistently mismatched calibration and I/O failures;
+  this change has not been validated on physical hardware. Fake-client and
+  subprocess signal tests cover process ownership; actual hold transport is
+  covered below. No real hardware has been opened.
 
 - `tests/test_rollout_hold_integration.py` launches the existing
   `research.serve_policy --fake=hold` and installed LeRobot 0.6.1 RobotClient

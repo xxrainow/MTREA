@@ -35,11 +35,16 @@ def create_real_client(config, lock, trial_dir):
         if not robot.calibration:
             raise RuntimeError("No follower calibration; calibrate in Devices first")
 
-        def refuse_calibration():
-            raise RuntimeError("Follower calibration mismatch; check calibration in Devices")
+        def apply_saved_calibration():
+            robot.bus.write_calibration(robot.calibration)
+            if not robot.is_calibrated:
+                raise RuntimeError(
+                    "Follower calibration mismatch after applying saved calibration; "
+                    "check calibration in Devices"
+                )
 
         # Native connect calls calibrate on mismatch, which would otherwise prompt.
-        robot.calibrate = refuse_calibration
+        robot.calibrate = apply_saved_calibration
         return robot
 
     module.make_robot_from_config = make_calibrated_robot
