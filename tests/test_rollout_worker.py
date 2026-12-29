@@ -8,7 +8,7 @@ from pathlib import Path
 from threading import Thread
 from threading import Event
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, PropertyMock
 
 import pytest
 
@@ -136,11 +136,25 @@ def test_stop_cancels_connecting_transport(tmp_path, stoppable_client):
     assert not thread.is_alive() and not lock.held
 
 
-@pytest.mark.parametrize("calibration", [{}, {"joint": "saved"}])
-def test_real_factory_never_prompts_on_missing_or_mismatched_calibration(tmp_path, monkeypatch, calibration):
+@pytest.mark.parametrize("scenario", ["missing", "matching", "restored", "mismatch", "write_error", "read_error"])
+def test_real_factory_applies_and_verifies_saved_calibration(tmp_path, monkeypatch, scenario):
     robot = Mock()
-    robot.calibration = calibration
-    robot.connect.side_effect = lambda: robot.calibrate()
+    robot.calibration = {} if scenario == "missing" else {"joint": "saved"}
+    robot.cameras = {}
+    checks = [True] if scenario == "matching" else [False, scenario == "restored"]
+    if scenario == "read_error":
+        checks[1] = OSError("Calibration read failed")
+    calibrated = PropertyMock(side_effect=checks)
+    type(robot).is_calibrated = calibrated
+    if scenario == "write_error":
+        robot.bus.write_calibration.side_effect = OSError("Calibration write failed")
+
+    def connect():
+        if not robot.is_calibrated:
+            robot.calibrate()
+        robot.configure()
+
+    robot.connect.side_effect = connect
     lock = HardwareLock(tmp_path / "hardware.lock")
 
     class NativeClient:
@@ -152,15 +166,31 @@ def test_real_factory_never_prompts_on_missing_or_mismatched_calibration(tmp_pat
     module = SimpleNamespace(make_robot_from_config=original, RobotClient=NativeClient)
     monkeypatch.setitem(sys.modules, "lerobot.async_inference",
                         SimpleNamespace(robot_client=module))
+    monkeypatch.setattr("builtins.input", lambda *_: pytest.fail("Must not prompt for calibration"))
     previous = Path.cwd()
-    with pytest.raises(RuntimeError, match="calibration"):
-        create_real_client(FakeClientConfig(), lock, tmp_path)
-    assert module.make_robot_from_config is original
-    assert Path.cwd() == previous and not lock.held
-    if not calibration:
-        robot.connect.assert_not_called()
+    if scenario in {"matching", "restored"}:
+        client = create_real_client(FakeClientConfig(), lock, tmp_path)
+        assert client.robot is robot and lock.held
+        robot.configure.assert_called_once()
+        lock.release()
     else:
-        robot.disconnect.assert_called_once()
+        with pytest.raises((RuntimeError, OSError), match="[Cc]alibration"):
+            create_real_client(FakeClientConfig(), lock, tmp_path)
+        robot.configure.assert_not_called()
+        assert not lock.held
+    assert module.make_robot_from_config is original
+    assert Path.cwd() == previous
+    if scenario == "missing":
+        robot.connect.assert_not_called()
+        robot.bus.write_calibration.assert_not_called()
+    elif scenario == "matching":
+        robot.bus.write_calibration.assert_not_called()
+        assert calibrated.call_count == 1
+    else:
+        robot.bus.write_calibration.assert_called_once_with(robot.calibration)
+        assert calibrated.call_count == (1 if scenario == "write_error" else 2)
+        if scenario not in {"restored"}:
+            robot.disconnect.assert_called_once()
 
 
 def test_initialization_failure_records_without_waiting(tmp_path):
