@@ -6,20 +6,47 @@ Multi-Task Retentive Embodiment Adaptation
 
 Run the backend and frontend in separate terminals.
 
-### Backend installation
+### Development environment setup
 
-From the repository root, in an activated Python environment:
+Install Git and [uv](https://docs.astral.sh/uv/getting-started/installation/),
+and make sure you have access to this repository. Frontend development also
+requires Node.js and npm.
 
 ```bash
-python -m pip install -e ".[server,dev]"
+git clone https://github.com/xxrainow/MTREA.git
+cd MTREA
+uv sync --locked
 ```
+
+The development Python version is pinned to 3.12.9 in `.python-version`.
+uv prepares a project-local `.venv` using the versions recorded in `uv.lock`,
+and installs the project and the default `dev` group's testing and dataset
+inspection tools. Run Python commands with `uv run --locked`; there is no need
+to activate the virtual environment manually.
+
+Use the committed lockfile for initial setup. Run `uv lock` when changing
+dependencies, rather than as part of onboarding. Robot-PC and GPU-server
+environments, including LeRobot, device configuration and CUDA, require
+separate setup.
+
+### Backend installation
+
+To run the backend server, install the `server` extra from the repository root.
+The default `dev` group is included in this command as well.
+
+```bash
+uv sync --locked --extra server
+```
+
+`uvicorn` belongs to the `server` extra and is not installed by the basic
+`uv sync --locked` command.
 
 ### Start the backend
 
 From the repository root:
 
 ```bash
-python -m uvicorn lab.server.main:app \
+uv run --locked --extra server python -m uvicorn lab.server.main:app \
   --host 127.0.0.1 \
   --port 8001 \
   --reload
@@ -29,6 +56,10 @@ python -m uvicorn lab.server.main:app \
 - Health: http://127.0.0.1:8001/api/health
 
 Use a single server worker. The current runner lock is process-local.
+
+For Devices and Teleoperate UI development without arms, use the fake hardware
+command under [Hardware UI](#hardware-ui). The command above uses the default
+hardware mode.
 
 ### Frontend installation
 
@@ -79,9 +110,21 @@ starting CLI collection. Camera previews and Collect are still pending.
 
 For UI development without arms, launch the backend in fake mode:
 
+macOS/Linux:
+
 ```bash
-MTREA_HARDWARE=fake python -m uvicorn lab.server.main:app --host 127.0.0.1 --port 8001
+MTREA_HARDWARE=fake uv run --locked --extra server python -m uvicorn lab.server.main:app --host 127.0.0.1 --port 8001
 ```
+
+Windows PowerShell:
+
+```powershell
+$env:MTREA_HARDWARE = "fake"
+uv run --locked --extra server python -m uvicorn lab.server.main:app --host 127.0.0.1 --port 8001
+```
+
+This setting selects the fake robot backend. It does not disable configured
+remote-server connections.
 
 Both pages explicitly label fake hardware. Fake mode simulates port detection
 and joint motion and writes separate fake calibration files. It permits teleop
@@ -173,11 +216,23 @@ Jobs are recorded in `jobs/jobs.jsonl`, and job output is stored in
 
 ## Tests
 
-From the repository root:
+After completing the development setup above, run the full Python test suite
+from the repository root:
 
 ```bash
-python -m pytest tests/test_api.py tests/test_boundary.py -v
-python -m pytest tests/test_hardware.py tests/test_hardware_api.py -v
+uv run --locked pytest -ra
+```
+
+Some tests are skipped depending on the operating system and installed optional
+dependencies. `-ra` includes skip reasons in the summary. Skipped tests do not
+establish validation of those paths. The default suite covers `research/` and
+`tests/`; it does not run the manual experiment scripts in `experiments/`.
+
+To run selected tests:
+
+```bash
+uv run --locked pytest tests/test_api.py tests/test_boundary.py -v
+uv run --locked pytest tests/test_hardware.py tests/test_hardware_api.py -v
 ```
 
 The hardware tests use fake arms and need neither lerobot nor a robot.
