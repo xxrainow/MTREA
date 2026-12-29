@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+import shutil
 
 import pytest
 
@@ -25,7 +26,7 @@ from lab.core.remote import LocalTransport, Remote, RemoteConfig, RemoteError, T
 from lab.core.runner import Runner
 from lab.core.store import JobStore
 
-posix_only = pytest.mark.skipif(os.name == "nt", reason="needs a POSIX shell with setsid on this machine")
+posix_only = pytest.mark.skipif(os.name == "nt" or shutil.which("setsid") is None, reason="needs a POSIX shell with setsid on this machine")
 
 
 def make_config(tmp_path: Path) -> RemoteConfig:

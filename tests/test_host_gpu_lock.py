@@ -29,7 +29,15 @@ from lab.core.runner import JobConflict, Runner
 from lab.core.store import JobStore
 
 SLEEPER = Path(__file__).with_name("host_job_sleeper.py")
-posix_only = pytest.mark.skipif(os.name == "nt", reason="needs ps, setsid and a POSIX shell on this machine")
+posix_only = pytest.mark.skipif(
+    os.name == "nt",
+    reason="Requires POSIX process inspection",
+)
+
+linux_only = pytest.mark.skipif(
+    sys.platform != "linux",
+    reason="Requires Linux process tools",
+)
 
 
 def write(path: Path, value) -> None:
@@ -320,7 +328,7 @@ def test_gpu_endpoint_reports_holders_and_unknown(tmp_path, gpu, monkeypatch):
 
 # --- POSIX: the real detached command, ps and sessions ---
 
-@posix_only
+@linux_only
 def test_real_jobs_hold_the_gpu_until_stopped(tmp_path, remote):
     a = machine(tmp_path, "a", SshExecutor(remote))
     b = machine(tmp_path, "b", SshExecutor(remote))
@@ -332,7 +340,7 @@ def test_real_jobs_hold_the_gpu_until_stopped(tmp_path, remote):
     assert b.submit(JobSpec(kind=JobKind.SERVE_POLICY, cmd="sleep 1", executor=Executor.SSH)).pid
 
 
-@posix_only
+@linux_only
 def test_unrecorded_training_process_blocks_and_keeps_runs_running(tmp_path, gpu, remote):
     write_run(gpu, "manual")
     proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "research/train.py"])

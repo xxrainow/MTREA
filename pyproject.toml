@@ -33,3 +33,13 @@ include = ["lab*", "research*", "robot*"]
 
 [tool.pytest.ini_options]
 testpaths = ["research", "tests"]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "httpx",
+    "fastapi",
+    "numpy",
+    "pandas",
+    "pyarrow",
+]
