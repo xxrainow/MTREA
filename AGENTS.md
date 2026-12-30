@@ -38,6 +38,11 @@ Terms used throughout the code; they are not self-explanatory from names alone.
   `freeze_vision_encoder=false`) at batch 16, the most one A100 MIG 3g.40gb
   slice holds (docs/COMPUTE.md). LoRA is not used (unsupported for π0.5).
 - TODO: pin the package manager (uv vs pip) once the env is built
+- Development CI uses `.github/workflows/dev-tests.yml`: GitHub-hosted Ubuntu
+  24.04, uv 0.12.19 and Python from `.python-version`. Pull requests to main and
+  pushes to main run `uv sync --locked` and `uv run --locked pytest -ra` without
+  robot/GPU-server access. Optional integration dependencies remain excluded;
+  skipped tests are not validation. Requiring this check for merge is separate.
 
 ## Commands
 

@@ -238,3 +238,26 @@ uv run --locked pytest tests/test_hardware.py tests/test_hardware_api.py -v
 The hardware tests use fake arms and need neither lerobot nor a robot.
 
 API tests use temporary data directories.
+
+### Continuous integration
+
+The `Python CI` workflow runs on pull requests targeting `main` and on pushes
+to `main`. It can also be started manually from the Actions tab once the
+workflow is on the default branch.
+
+Each run checks out the code on a GitHub-hosted Ubuntu 24.04 runner, installs
+uv 0.12.19 and the Python version in `.python-version`, then runs:
+
+```bash
+uv sync --locked
+uv run --locked pytest -ra
+```
+
+The workflow also checks that `ps` and `setsid` are available so the Linux
+process tests can execute. Installation or test failures fail the check;
+skipped tests and their reasons remain visible in the logs. Optional integration
+dependencies are not installed by this workflow. It uses no robot devices,
+GPU server connection or deployment credentials.
+
+CI reports results on the pull request. Requiring a passing check before
+merging is a separate repository branch-protection or ruleset setting.
