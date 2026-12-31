@@ -18,7 +18,7 @@ import urllib.request
 
 import psutil
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 WEB = ROOT / "lab" / "web"
 HOST = "127.0.0.1"
 BACKEND_PORT = 8001
@@ -142,7 +142,7 @@ def install(npm: str) -> None:
             raise DevError(f"Installation failed with exit code {code}.")
     finally:
         stop_process(process)
-    print("Setup complete. Run: uv run --locked --extra server python scripts/dev.py run --fake", flush=True)
+    print("Setup complete. Run: uv run --locked --extra server python tools/dev/dev.py run --fake", flush=True)
 
 
 def check_ports() -> None:

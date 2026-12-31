@@ -46,7 +46,18 @@ Terms used throughout the code; they are not self-explanatory from names alone.
 
 ## Commands
 
-Local development setup/run: `uv run --locked --extra server python scripts/dev.py setup`
+Git-only onboarding uses `bash tools/dev/bootstrap.sh setup` on macOS and
+`powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\dev\bootstrap.ps1 setup`
+on Windows. `run` (Bash `--fake`, PowerShell `-Fake`) delegates to the existing
+development helper; `tools` prepares tools only. The wrappers reuse exact
+Node/npm matches or prepare private Node/npm under ignored `.dev-tools/`, and
+pin uv with `.uv-version` (currently the CI version). They verify official
+release archive checksums, never install fnm or modify global tools/profiles,
+and scope PATH changes to their process. Setup/run still use locked Python
+dependencies and the existing frontend setup. Robot/GPU/remote/fake behavior
+is unchanged. Native Windows onboarding/console validation remains required.
+
+Local development setup/run: `uv run --locked --extra server python tools/dev/dev.py setup`
 lets `uv run` synchronize Python dependencies once, then runs `npm ci` without
 another `uv sync` inside the script; replace `setup` with
 `run --fake` to supervise Uvicorn and Vite together. Node 26.15.1 and npm 11.21.3
@@ -90,6 +101,7 @@ lab/server/  FastAPI (:8001) + hardware API/WebSocket — delegates to core
 lab/web/     React + Vite (:8080) — buttons and status only, no Python
 research/    methods, task definitions, eval, analysis
 scripts/     thin shell wrappers over `python -m research.*`
+tools/dev/   local development tool bootstrap and backend/frontend supervision
 robot/configs/ so101_follower/leader.yaml, cameras.yaml, remote.yaml (gitignored)
 experiments/  one-off hardware/data checks, not part of the pipeline
 data/        raw, datasets, norm_stats, runs, rollouts, jobs, logs — gitignored, never committed
@@ -250,8 +262,8 @@ Only deviations from ordinary Python practice are listed; the rest is standard.
 ## Ownership
 
 Dev A owns `robot/`, `research/`, `docs/`. Dev B owns `lab/core/`, `lab/server/`,
-`lab/web/`, `scripts/`. Changes to the other person's area go through a PR they
-review; nobody pushes to main directly.
+`lab/web/`, `scripts/`, `tools/dev/`. Changes to the other person's area go through
+a PR they review; nobody pushes to main directly.
 
 ## Keeping this file current
 
