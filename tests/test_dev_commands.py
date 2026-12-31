@@ -15,7 +15,7 @@ import psutil
 import pytest
 
 spec = importlib.util.spec_from_file_location(
-    "mtrea_dev_commands", Path(__file__).resolve().parents[1] / "scripts" / "dev.py"
+    "mtrea_dev_commands", Path(__file__).resolve().parents[1] / "tools" / "dev" / "dev.py"
 )
 dev = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dev)

@@ -7,15 +7,142 @@ Multi-Task Retentive Embodiment Adaptation
 Use the development helper to install dependencies and run both servers in one
 terminal. The individual commands remain available below.
 
+Development automation lives in `tools/dev/`. The `scripts/` directory contains
+research entry points such as `train.sh` and `serve_policy.sh`.
+
 ### Quick start
 
-Install Git and [uv](https://docs.astral.sh/uv/getting-started/installation/), and
-make sure you have repository access. Development uses Node.js **26.15.1** with
-npm **11.21.3**; select these in step 2. The helper checks these versions and the
-Python version in `.python-version`; it does not install or switch Node.js for
-you. A Node version manager such as [fnm](https://github.com/Schniz/fnm) can read
-the committed `.node-version` file. The examples below use an installed fnm; if
-you already have the required Node.js/npm versions, skip the fnm commands.
+With Git and repository access, use the bootstrap wrapper to prepare the tools
+and project packages. It needs internet access and the system shell: Bash on
+macOS or Windows PowerShell 5.1+ on Windows. No Homebrew, WinGet, fnm, Python,
+uv, or Node.js installation is required beforehand.
+
+#### 1. Get the code (new checkout only)
+
+```bash
+git clone https://github.com/xxrainow/MTREA.git
+cd MTREA
+```
+
+Already cloned? Receive the shared updates in your existing checkout and run
+the following commands from its root.
+
+#### 2. Prepare tools and packages (first use or dependency changes)
+
+macOS Terminal:
+
+```bash
+bash tools/dev/bootstrap.sh setup
+```
+
+Windows PowerShell:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\dev\bootstrap.ps1 setup
+```
+
+The Windows execution-policy option applies only to that PowerShell process;
+it does not change the machine's persistent policy. Organization policies may
+still restrict script execution.
+
+The wrapper reuses Node.js/npm only when **both** versions match
+`.node-version` and `lab/web/package.json`. Otherwise it downloads the pinned
+Node.js distribution into this checkout's ignored `.dev-tools` directory and
+adjusts npm there. An existing installation of a different version is preserved.
+uv is similarly reused only when it matches `.uv-version`, or downloaded there.
+The current pins are Node.js **26.15.1**, npm **11.21.3**, and uv **0.12.19**.
+
+Downloads come from the official Node.js and uv releases, with SHA-256 checks
+against their published checksum files before extraction. npm updates use the
+official npm registry. The wrapper then runs the existing locked Python and
+frontend package setup; uv prepares Python **3.12.9** from `.python-version`.
+
+#### 3. Start development (each session)
+
+macOS, normal mode:
+
+```bash
+bash tools/dev/bootstrap.sh run
+```
+
+macOS, existing fake hardware/collection mode:
+
+```bash
+bash tools/dev/bootstrap.sh run --fake
+```
+
+Windows PowerShell, normal mode:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\dev\bootstrap.ps1 run
+```
+
+Windows PowerShell, existing fake hardware/collection mode:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\dev\bootstrap.ps1 run -Fake
+```
+
+These wrappers select tools only for their child processes. They do not edit
+shell profiles or global PATH, so use the wrapper again in a new terminal;
+there is no separate `fnm use` step. `run` checks tools again but does not repeat
+`npm ci`. Use `setup` after frontend dependency changes. If you only want to
+prepare tools without installing project packages, replace `setup` with `tools`.
+
+After `Both servers are ready`, open http://127.0.0.1:8080. Check
+http://127.0.0.1:8080/api/health for `{"status":"ok"}` and
+http://127.0.0.1:8080/api/hardware/config for the selected `real`/`fake` mode.
+Stop both development servers with **Ctrl+C**, then repeat `run` to restart.
+Normal mode inherits `MTREA_HARDWARE` (default: real). Existing fake modes,
+remote connections and robot/GPU-server setup retain their existing behavior.
+On Windows, restart after Python code changes; frontend hot updates remain enabled.
+
+The bootstrap supports Apple Silicon/Intel macOS and ARM64/x64 Windows. Native
+Windows installation and console behavior still require validation on Windows.
+Linux users can use the manual instructions below.
+
+### Manual tool setup and startup (optional)
+
+Use this path if you prefer to manage your own uv and Node.js installations.
+
+Git and repository access are required. Development uses Node.js **26.15.1**
+with npm **11.21.3**. Install the tools in step 0, then select the project
+versions in step 2. The helper checks these versions and the Python version in
+`.python-version`; it does not install uv, fnm, or Node.js, or switch their
+versions for you; those responsibilities belong to the bootstrap wrapper above
+or your own installation tools. Python can be downloaded automatically by uv
+when needed.
+
+#### 0. Install the development tools (first use on this computer)
+
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) to manage
+Python and its packages. The Node.js examples below use
+[fnm](https://github.com/Schniz/fnm#installation) to install and select Node.js;
+fnm itself must be installed before using those commands.
+
+macOS, if Homebrew is already installed:
+
+```bash
+brew install uv fnm
+```
+
+Windows PowerShell, if WinGet is available:
+
+```powershell
+winget install --id astral-sh.uv -e
+winget install --id Schniz.fnm -e
+```
+
+Homebrew and WinGet are optional installation methods. If unavailable, use the
+official uv standalone installer and fnm installation instructions linked above.
+Alternatively, install Node.js **26.15.1** directly from the
+[official downloads](https://nodejs.org/en/download), check npm in step 2, and
+skip the fnm commands. fnm is optional if the required Node.js/npm versions
+are already available.
+
+After installing tools, open a new terminal and check `uv --version` and, if
+using fnm, `fnm --version`. These installations prepare the tools; they do not
+install this project's Python or frontend packages. Step 3 does that.
 
 #### 1. Get the project code (new checkout only)
 
@@ -52,6 +179,28 @@ fnm install
 fnm use
 ```
 
+After selecting Node.js, check `node --version` and `npm --version` (use
+`npm.cmd --version` in PowerShell if npm's script is blocked). Expect
+**v26.15.1** and **11.21.3**. Node.js installation includes npm, but `fnm use`
+does not guarantee the npm version required by this project.
+
+If npm differs, update it after selecting the project's Node.js version:
+
+macOS/Linux:
+
+```bash
+npm install -g npm@11.21.3
+```
+
+Windows PowerShell:
+
+```powershell
+npm.cmd install -g npm@11.21.3
+```
+
+Check the versions again before continuing. The global npm update applies to
+the selected Node.js installation, so select it first.
+
 | Command | Purpose | When to run |
 | --- | --- | --- |
 | The `fnm env` line for your shell | Make fnm available in this terminal | Each new terminal, unless configured in your shell profile |
@@ -68,7 +217,7 @@ It prepares the Python environment and installs frontend packages. It does not
 start the servers. The command is identical in macOS Terminal and PowerShell.
 
 ```bash
-uv run --locked --extra server python scripts/dev.py setup
+uv run --locked --extra server python tools/dev/dev.py setup
 ```
 
 #### 4. Start both servers (daily development; both platforms)
@@ -80,13 +229,13 @@ unless dependencies have changed.
 Normal startup (preserve the current hardware setting; default: real):
 
 ```bash
-uv run --locked --extra server python scripts/dev.py run
+uv run --locked --extra server python tools/dev/dev.py run
 ```
 
 UI development without robot hardware (select the existing fake mode):
 
 ```bash
-uv run --locked --extra server python scripts/dev.py run --fake
+uv run --locked --extra server python tools/dev/dev.py run --fake
 ```
 
 Both commands start the backend and frontend together. Keep the terminal open
@@ -100,14 +249,14 @@ real mode explicitly:
 macOS/Linux (applies to this command only):
 
 ```bash
-MTREA_HARDWARE=real uv run --locked --extra server python scripts/dev.py run
+MTREA_HARDWARE=real uv run --locked --extra server python tools/dev/dev.py run
 ```
 
 Windows PowerShell (sets the value for this session):
 
 ```powershell
 $env:MTREA_HARDWARE = "real"
-uv run --locked --extra server python scripts/dev.py run
+uv run --locked --extra server python tools/dev/dev.py run
 ```
 
 On Windows, restart this command after Python code changes. Frontend hot

@@ -23,6 +23,7 @@ dist/
 
 # Virtual environments
 .venv/
+.dev-tools/
 venv/
 env/
 ENV/
