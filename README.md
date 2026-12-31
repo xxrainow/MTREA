@@ -9,32 +9,144 @@ terminal. The individual commands remain available below.
 
 ### Quick start
 
-Install Git, [uv](https://docs.astral.sh/uv/getting-started/installation/), and
-Node.js **26.15.1** with npm **11.21.3**. The helper checks these versions and the
+Install Git and [uv](https://docs.astral.sh/uv/getting-started/installation/), and
+make sure you have repository access. Development uses Node.js **26.15.1** with
+npm **11.21.3**; select these in step 2. The helper checks these versions and the
 Python version in `.python-version`; it does not install or switch Node.js for
 you. A Node version manager such as [fnm](https://github.com/Schniz/fnm) can read
-the committed `.node-version` file.
+the committed `.node-version` file. The examples below use an installed fnm; if
+you already have the required Node.js/npm versions, skip the fnm commands.
+
+#### 1. Get the project code (new checkout only)
+
+These commands download the repository and enter its root directory. They work
+in both macOS Terminal and Windows PowerShell.
 
 ```bash
 git clone https://github.com/xxrainow/MTREA.git
 cd MTREA
-# If fnm is installed and configured in your shell:
+```
+
+Already cloned? Use your existing checkout, receive the shared code updates
+through your normal Git workflow, and skip cloning again. Run the commands
+below from the repository root, where `pyproject.toml` and `.node-version` live.
+
+#### 2. Prepare the Node.js version
+
+Use the block for your shell. It enables fnm in the current terminal, installs
+the version recorded in `.node-version`, and selects it.
+
+macOS Terminal (zsh):
+
+```bash
+eval "$(fnm env --shell zsh)"
 fnm install
 fnm use
+```
 
+Windows PowerShell:
+
+```powershell
+fnm env --shell powershell | Out-String | Invoke-Expression
+fnm install
+fnm use
+```
+
+| Command | Purpose | When to run |
+| --- | --- | --- |
+| The `fnm env` line for your shell | Make fnm available in this terminal | Each new terminal, unless configured in your shell profile |
+| `fnm install` | Install the Node.js version from `.node-version` | First use, or when the required version changes |
+| `fnm use` | Select that Node.js version for this terminal | Before development in a new terminal |
+
+Linux users can use the same helper commands; initialize fnm for their shell
+instead, for example `eval "$(fnm env --shell bash)"` in Bash.
+
+#### 3. Install project packages (first setup; both platforms)
+
+Run this once after cloning, and again after dependency or lockfile changes.
+It prepares the Python environment and installs frontend packages. It does not
+start the servers. The command is identical in macOS Terminal and PowerShell.
+
+```bash
 uv run --locked --extra server python scripts/dev.py setup
+```
+
+#### 4. Start both servers (daily development; both platforms)
+
+Run this whenever you start development. In a new terminal, initialize fnm and
+run `fnm use` as described in step 2 first. There is no need to repeat step 3
+unless dependencies have changed.
+
+Normal startup (preserve the current hardware setting; default: real):
+
+```bash
+uv run --locked --extra server python scripts/dev.py run
+```
+
+UI development without robot hardware (select the existing fake mode):
+
+```bash
 uv run --locked --extra server python scripts/dev.py run --fake
 ```
 
-`setup` runs `uv sync --locked --extra server` and `npm ci` in their respective
-directories. Neither command updates the lockfiles. `npm ci` replaces an
-existing frontend `node_modules` directory.
+Both commands start the backend and frontend together. Keep the terminal open
+to see their logs. Actual robot operations still require separate LeRobot and
+device setup.
 
-`run` starts Uvicorn with reload on port 8001, waits for `/api/health`, then
+Without `--fake`, the helper inherits `MTREA_HARDWARE` from your shell. If that
+variable is already `fake`, omitting the option still uses fake mode. To select
+real mode explicitly:
+
+macOS/Linux (applies to this command only):
+
+```bash
+MTREA_HARDWARE=real uv run --locked --extra server python scripts/dev.py run
+```
+
+Windows PowerShell (sets the value for this session):
+
+```powershell
+$env:MTREA_HARDWARE = "real"
+uv run --locked --extra server python scripts/dev.py run
+```
+
+On Windows, restart this command after Python code changes. Frontend hot
+updates remain enabled. Native Windows validation is still pending.
+
+#### 5. Check the screen and API connection
+
+After `Both servers are ready` appears, open these URLs in your browser:
+
+| URL | Expected result |
+| --- | --- |
+| http://127.0.0.1:8080 | Application screen |
+| http://127.0.0.1:8080/api/health | `{"status":"ok"}` through the frontend proxy |
+| http://127.0.0.1:8080/api/hardware/config | `"backend": "real"` or `"backend": "fake"`, matching the selected hardware mode |
+
+#### 6. Stop or restart development (both platforms)
+
+Press **Ctrl+C** in the running terminal to stop both development servers. This
+is a keyboard shortcut, not a command to type. Wait for the prompt to return.
+Open or refresh http://127.0.0.1:8080 and http://127.0.0.1:8001/api/health to confirm
+neither server responds. To restart, repeat the command in step 4.
+
+#### Helper behavior
+
+The `uv run --locked --extra server` prefix synchronizes the Python environment
+once using `uv.lock`. The `setup` subcommand then runs `npm ci` in `lab/web`.
+Neither step updates the lockfiles. Use the full command above: invoking the
+Python script directly does not install Python dependencies. `npm ci` replaces
+an existing frontend `node_modules` directory.
+
+`run` starts Uvicorn on port 8001, waits for `/api/health`, then
 starts Vite on port 8080. Both bind to `127.0.0.1`. Open
 http://127.0.0.1:8080 when the helper reports that both servers are ready. The
 terminal shows both servers' logs. Ctrl+C stops both servers and their reload
-children; if either server exits or fails to become ready, the other is stopped.
+children on macOS/Linux, allowing up to five seconds for the remaining processes
+in each group to exit before force-stopping survivors. Windows sends a console
+break to each server and waits up to five seconds; backend force-stop targets
+only its own process so independently owned runner jobs survive. If either
+server exits or fails to become ready, the other is stopped.
 An occupied port is reported instead of stopping an existing process.
 
 `--fake` only selects the existing `MTREA_HARDWARE=fake` robot/collection mode.
@@ -45,12 +157,25 @@ The helper does not edit hardware or remote configuration, load `.env`, install
 LeRobot/CUDA, or manage robot-PC/GPU-server environments. Existing runner jobs
 retain their own lifecycle; this command supervises only the development servers.
 
-Combined `run` currently supports macOS/Linux. Windows users should use the
-separate-terminal commands below; the helper refuses combined startup there.
-This preserves the existing lifetime of independently owned runner jobs rather
-than applying Windows process-tree termination to them.
+The same setup/run commands support macOS, Linux, and Windows PowerShell once
+the required tools are on PATH. Windows uses Node.js to launch the npm and Vite
+CLIs directly, including installations in paths with spaces. Standard Node.js
+installations and fnm are supported; npm shims without an adjacent
+`node_modules/npm/bin/npm-cli.js` are reported as unsupported.
 
-### Development environment setup
+Backend reload is enabled on macOS/Linux. On Windows, the backend runs as a
+single process to preserve independently owned runner jobs during forced
+shutdown; restart the helper after Python changes. Frontend hot updates remain
+enabled on every platform. Windows-specific command/cleanup logic has automated
+coverage; native Windows startup and console behavior still require validation
+on a Windows machine.
+
+### Individual commands (optional)
+
+Use the sections below when you want to install or run each component
+separately instead of using the combined helper above.
+
+#### Development environment setup
 
 Install Git and [uv](https://docs.astral.sh/uv/getting-started/installation/),
 and make sure you have access to this repository. Frontend development also
@@ -73,7 +198,7 @@ dependencies, rather than as part of onboarding. Robot-PC and GPU-server
 environments, including LeRobot, device configuration and CUDA, require
 separate setup.
 
-### Backend installation
+#### Backend installation
 
 To run the backend server, install the `server` extra from the repository root.
 The default `dev` group is included in this command as well.
@@ -85,15 +210,23 @@ uv sync --locked --extra server
 `uvicorn` belongs to the `server` extra and is not installed by the basic
 `uv sync --locked` command.
 
-### Start the backend
+#### Start the backend
 
 From the repository root:
+
+macOS/Linux:
 
 ```bash
 uv run --locked --extra server python -m uvicorn lab.server.main:app \
   --host 127.0.0.1 \
   --port 8001 \
   --reload
+```
+
+Windows PowerShell (single-process backend; restart after Python changes):
+
+```powershell
+uv run --locked --extra server python -m uvicorn lab.server.main:app --host 127.0.0.1 --port 8001 --workers 1
 ```
 
 - API docs: http://127.0.0.1:8001/docs
@@ -105,21 +238,38 @@ For Devices and Teleoperate UI development without arms, use the fake hardware
 command under [Hardware UI](#hardware-ui). The command above uses the default
 hardware mode.
 
-### Frontend installation
+#### Frontend installation
 
 In a separate terminal, from the repository root:
+
+macOS/Linux:
 
 ```bash
 cd lab/web
 npm ci
 ```
 
-### Start the frontend
+Windows PowerShell:
+
+```powershell
+Set-Location lab/web
+npm.cmd ci
+```
+
+#### Start the frontend
 
 From `lab/web/`:
 
+macOS/Linux:
+
 ```bash
 npm run dev -- --host 127.0.0.1 --port 8080 --strictPort
+```
+
+Windows PowerShell:
+
+```powershell
+npm.cmd run dev -- --host 127.0.0.1 --port 8080 --strictPort
 ```
 
 Open http://127.0.0.1:8080 in your browser.

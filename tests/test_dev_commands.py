@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import subprocess
 import sys
@@ -71,7 +72,6 @@ def test_version_mismatch_stops_before_install(tmp_path, monkeypatch, capsys):
     start.assert_not_called()
 
 
-@pytest.mark.skipif(os.name == "nt", reason="Combined server supervision is macOS/Linux only")
 def test_occupied_port_refuses_start_without_stopping_owner(ports, monkeypatch, tmp_path):
     (tmp_path / "node_modules" / "vite").mkdir(parents=True)
     monkeypatch.setattr(dev, "WEB", tmp_path)
@@ -150,3 +150,247 @@ def test_readiness_timeout_is_reported(ports, monkeypatch):
     monkeypatch.setattr(dev, "STARTUP_TIMEOUT", 0.1)
     with pytest.raises(dev.DevError, match="Timed out waiting"):
         dev.wait_ready(f"http://{dev.HOST}:{ports[0]}/", [])
+
+
+def test_setup_does_not_repeat_python_sync(monkeypatch):
+    process = Mock()
+    process.wait.return_value = 0
+    start = Mock(return_value=process)
+    monkeypatch.setattr(dev, "start_process", start)
+    monkeypatch.setattr(dev, "stop_process", Mock())
+    monkeypatch.setattr(dev, "npm_command", lambda npm, *args: [npm, *args])
+    monkeypatch.setattr(dev, "tool", Mock(side_effect=AssertionError("uv run owns Python synchronization")))
+
+    dev.install("npm")
+
+    start.assert_called_once()
+    argv, cwd, _ = start.call_args.args
+    assert argv == ["npm", "ci"]
+    assert cwd == dev.WEB
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process-group shutdown")
+@pytest.mark.parametrize("cooperative", [True, False])
+def test_child_gets_grace_period_after_parent_exits(tmp_path, monkeypatch, cooperative):
+    ready = tmp_path / "ready"
+    finished = tmp_path / "finished"
+    child_code = """
+from pathlib import Path
+import signal, sys, time
+def finish(signum, frame):
+    time.sleep(0.15)
+    Path(sys.argv[2]).write_text('finished')
+    sys.exit(0)
+signal.signal(signal.SIGTERM, finish if sys.argv[3] == 'cooperative' else signal.SIG_IGN)
+Path(sys.argv[1]).write_text(str(__import__('os').getpid()))
+while True:
+    time.sleep(0.05)
+"""
+    wrapper_code = """
+import subprocess, sys
+child = subprocess.Popen([sys.executable, '-c', *sys.argv[1:]])
+sys.exit(child.wait())
+"""
+    process = dev.start_process([
+        sys.executable, "-c", wrapper_code, child_code, str(ready), str(finished),
+        "cooperative" if cooperative else "stubborn",
+    ], tmp_path, os.environ.copy())
+    monkeypatch.setattr(dev, "STOP_TIMEOUT", 1.0)
+    real_killpg = os.killpg
+    signals = []
+
+    def record_signal(pid, signum):
+        if signum != 0:
+            signals.append((signum, time.monotonic()))
+        return real_killpg(pid, signum)
+
+    monkeypatch.setattr(dev.os, "killpg", record_signal)
+    try:
+        deadline = time.monotonic() + 5
+        while not ready.exists():
+            assert process.poll() is None
+            assert time.monotonic() < deadline, "Child did not become ready"
+            time.sleep(0.02)
+
+        dev.stop_process(process)
+
+        assert process.poll() is not None
+        assert signals[0][0] == signal.SIGTERM
+        if cooperative:
+            assert finished.read_text() == "finished"
+            assert all(signum != signal.SIGKILL for signum, _ in signals)
+        else:
+            assert not finished.exists()
+            signum, kill_time = signals[-1]
+            assert signum == signal.SIGKILL
+            assert kill_time - signals[0][1] >= dev.STOP_TIMEOUT
+    finally:
+        dev.stop_process(process)
+
+
+@pytest.fixture
+def windows(monkeypatch):
+    monkeypatch.setattr(dev, "IS_WINDOWS", True)
+    monkeypatch.setattr(signal, "CTRL_BREAK_EVENT", 1, raising=False)
+    monkeypatch.setattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 512, raising=False)
+
+
+def test_windows_npm_uses_node_cli_with_space_in_path(tmp_path, monkeypatch, windows):
+    installation = tmp_path / "Node With Spaces"
+    cli = installation / "node_modules" / "npm" / "bin" / "npm-cli.js"
+    cli.parent.mkdir(parents=True)
+    cli.write_text("")
+    node = str(installation / "node.exe")
+    monkeypatch.setattr(dev, "tool", lambda name: node)
+    argv = dev.npm_command(str(installation / "npm.cmd"), "ci")
+    popen = Mock()
+    monkeypatch.setattr(subprocess, "Popen", popen)
+
+    dev.start_process(argv, tmp_path, {})
+
+    assert argv == [node, str(cli), "ci"]
+    assert popen.call_args.args == (argv,)
+    assert popen.call_args.kwargs["creationflags"] == subprocess.CREATE_NEW_PROCESS_GROUP
+    assert popen.call_args.kwargs.get("shell", False) is False
+
+
+def test_windows_missing_npm_cli_is_reported(tmp_path, windows):
+    with pytest.raises(dev.DevError, match="Cannot find npm-cli.js"):
+        dev.npm_command(str(tmp_path / "npm.cmd"), "ci")
+
+
+def test_windows_commands_use_single_backend_and_direct_vite(tmp_path, monkeypatch, windows):
+    cli = tmp_path / "node_modules" / "vite" / "bin" / "vite.js"
+    cli.parent.mkdir(parents=True)
+    cli.write_text("")
+    monkeypatch.setattr(dev, "WEB", tmp_path)
+    monkeypatch.setattr(dev, "tool", lambda name: "node.exe")
+
+    backend = dev.backend_command()
+    frontend = dev.frontend_command("npm.cmd")
+
+    assert backend[:4] == [sys.executable, "-m", "uvicorn", "lab.server.main:app"]
+    assert "--reload" not in backend
+    assert backend[backend.index("--workers") + 1] == "1"
+    assert frontend[:2] == ["node.exe", str(cli)]
+    assert "npm.cmd" not in frontend
+    assert "--strictPort" in frontend
+
+
+def test_windows_graceful_backend_stop_does_not_kill_tree(monkeypatch, windows):
+    process = Mock()
+    process.poll.return_value = None
+    run = Mock()
+    monkeypatch.setattr(subprocess, "run", run)
+
+    dev.stop_process(process, tree=False)
+
+    process.send_signal.assert_called_once_with(signal.CTRL_BREAK_EVENT)
+    process.wait.assert_called_once_with(timeout=dev.STOP_TIMEOUT)
+    process.kill.assert_not_called()
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize("failure", ["signal", "timeout"])
+def test_windows_backend_force_stop_never_uses_taskkill_tree(monkeypatch, windows, failure):
+    process = Mock()
+    process.poll.return_value = None
+    if failure == "signal":
+        process.send_signal.side_effect = OSError("No console")
+    else:
+        process.wait.side_effect = [subprocess.TimeoutExpired("backend", dev.STOP_TIMEOUT), None]
+    run = Mock()
+    monkeypatch.setattr(subprocess, "run", run)
+
+    dev.stop_process(process, tree=False)
+
+    process.kill.assert_called_once()
+    run.assert_not_called()
+
+
+def test_windows_frontend_force_stop_cleans_its_tree(monkeypatch, windows):
+    process = Mock(pid=1234)
+    process.poll.return_value = None
+    process.wait.side_effect = [subprocess.TimeoutExpired("frontend", dev.STOP_TIMEOUT), None]
+    run = Mock()
+    monkeypatch.setattr(subprocess, "run", run)
+
+    dev.stop_process(process)
+
+    assert run.call_args.args[0] == ["taskkill", "/PID", "1234", "/T", "/F"]
+
+
+@pytest.mark.parametrize("cleanup_failure", [False, True])
+def test_windows_run_preserves_fake_settings_and_backend_jobs(tmp_path, monkeypatch, windows, cleanup_failure):
+    cli = tmp_path / "node_modules" / "vite" / "bin" / "vite.js"
+    cli.parent.mkdir(parents=True)
+    cli.write_text("")
+    monkeypatch.setattr(dev, "WEB", tmp_path)
+    monkeypatch.setattr(dev, "tool", lambda name: "node.exe")
+    monkeypatch.setattr(dev.importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(dev, "check_ports", Mock())
+    monkeypatch.setattr(dev, "wait_ready", Mock())
+    monkeypatch.setattr(dev, "ensure_running", Mock(side_effect=dev.DevError("backend exited")))
+    monkeypatch.setenv("MTREA_HARDWARE", "real")
+    monkeypatch.setenv("UVICORN_RELOAD", "true")
+    backend, frontend = Mock(), Mock()
+    start = Mock(side_effect=[backend, frontend])
+    stop = Mock()
+    if cleanup_failure:
+        stop.side_effect = [OSError("frontend stop failed"), None]
+    monkeypatch.setattr(dev, "start_process", start)
+    monkeypatch.setattr(dev, "stop_process", stop)
+
+    message = "Failed to stop Frontend" if cleanup_failure else "backend exited"
+    with pytest.raises(dev.DevError, match=message):
+        dev.run_servers("npm.cmd", fake=True)
+
+    assert start.call_count == 2
+    assert all(call.args[2]["MTREA_HARDWARE"] == "fake" for call in start.call_args_list)
+    assert all(call.args[2]["UVICORN_RELOAD"] == "false" for call in start.call_args_list)
+    assert os.environ["MTREA_HARDWARE"] == "real"
+    assert os.environ["UVICORN_RELOAD"] == "true"
+    assert stop.call_args_list[0].args == (frontend,)
+    assert stop.call_args_list[0].kwargs == {"tree": True}
+    assert stop.call_args_list[1].args == (backend,)
+    assert stop.call_args_list[1].kwargs == {"tree": False}
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Native Windows console process groups")
+@pytest.mark.parametrize("force", [False, True])
+def test_native_windows_backend_stop_keeps_independent_job(tmp_path, monkeypatch, force):
+    ready = tmp_path / "job.pid"
+    code = """
+import signal, subprocess, sys, time
+from pathlib import Path
+job = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],
+                       creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
+signal.signal(signal.SIGBREAK, lambda signum, frame: sys.exit(0))
+Path(sys.argv[1]).write_text(str(job.pid))
+while True:
+    time.sleep(0.05)
+"""
+    process = dev.start_process([sys.executable, "-c", code, str(ready)], tmp_path, os.environ.copy())
+    job = None
+    try:
+        deadline = time.monotonic() + 5
+        while not ready.exists():
+            assert process.poll() is None
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        job = psutil.Process(int(ready.read_text()))
+        if force:
+            monkeypatch.setattr(process, "send_signal", Mock(side_effect=OSError("No console")))
+
+        dev.stop_process(process, tree=False)
+
+        assert process.poll() is not None
+        assert job.is_running()
+    finally:
+        dev.stop_process(process, tree=False)
+        if job is not None:
+            try:
+                job.kill()
+                psutil.wait_procs([job], timeout=5)
+            except psutil.NoSuchProcess:
+                pass

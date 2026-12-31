@@ -47,12 +47,19 @@ Terms used throughout the code; they are not self-explanatory from names alone.
 ## Commands
 
 Local development setup/run: `uv run --locked --extra server python scripts/dev.py setup`
-installs Python dependencies and runs `npm ci`; replace `setup` with
+lets `uv run` synchronize Python dependencies once, then runs `npm ci` without
+another `uv sync` inside the script; replace `setup` with
 `run --fake` to supervise Uvicorn and Vite together. Node 26.15.1 and npm 11.21.3
 are checked against `.node-version` and `lab/web/package.json`. The helper
 refuses occupied ports, checks readiness, and stops both server process groups
-on exit. Combined run is macOS/Linux-only; Windows retains the separate-terminal
-commands. Existing runner jobs use separate sessions and are not stopped.
+on exit, allowing each whole group (including children after a parent exits) up
+to five seconds before force-stopping live survivors on macOS/Linux. Windows
+launches npm/Vite through Node CLI files instead of batch shims. Its backend
+runs without reload and receives CTRL_BREAK before PID-only force-stop; never
+use `taskkill /T` on the backend, since independent runner jobs must survive.
+Frontend/setup process trees can be stopped together. Native Windows validation
+remains pending; platform-specific command/cleanup tests run without hardware.
+Existing runner jobs use separate sessions and are not stopped.
 `--fake` uses existing hardware/collection behavior; remote configuration is
 unchanged. No new remote-disabling switch is implemented.
 
