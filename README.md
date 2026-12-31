@@ -26,15 +26,19 @@ uv run --locked --extra server python scripts/dev.py setup
 uv run --locked --extra server python scripts/dev.py run --fake
 ```
 
-`setup` runs `uv sync --locked --extra server` and `npm ci` in their respective
-directories. Neither command updates the lockfiles. `npm ci` replaces an
-existing frontend `node_modules` directory.
+The `uv run --locked --extra server` prefix synchronizes the Python environment
+once using `uv.lock`. The `setup` subcommand then runs `npm ci` in `lab/web`.
+Neither step updates the lockfiles. Use the full command above: invoking the
+Python script directly does not install Python dependencies. `npm ci` replaces
+an existing frontend `node_modules` directory.
 
 `run` starts Uvicorn with reload on port 8001, waits for `/api/health`, then
 starts Vite on port 8080. Both bind to `127.0.0.1`. Open
 http://127.0.0.1:8080 when the helper reports that both servers are ready. The
 terminal shows both servers' logs. Ctrl+C stops both servers and their reload
-children; if either server exits or fails to become ready, the other is stopped.
+children, allowing up to five seconds for the remaining processes in each group
+to exit before force-stopping survivors; if either server exits or fails to
+become ready, the other is stopped.
 An occupied port is reported instead of stopping an existing process.
 
 `--fake` only selects the existing `MTREA_HARDWARE=fake` robot/collection mode.

@@ -16,6 +16,8 @@ import time
 import urllib.error
 import urllib.request
 
+import psutil
+
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "lab" / "web"
 HOST = "127.0.0.1"
@@ -63,6 +65,21 @@ def start_process(argv: list[str], cwd: Path, env: dict[str, str]) -> subprocess
     return subprocess.Popen(argv, cwd=cwd, env=env, **group)
 
 
+def process_group_running(process: subprocess.Popen) -> bool:
+    if process.poll() is None:
+        return True
+    # Orphaned zombies cannot clean up or respond to signals.
+    for member in psutil.process_iter(["pid", "status"]):
+        if member.info["status"] in (psutil.STATUS_ZOMBIE, psutil.STATUS_DEAD):
+            continue
+        try:
+            if os.getpgid(member.pid) == process.pid:
+                return True
+        except (ProcessLookupError, PermissionError):
+            continue
+    return False
+
+
 def stop_process(process: subprocess.Popen) -> None:
     if os.name == "nt":
         if process.poll() is not None:
@@ -78,36 +95,37 @@ def stop_process(process: subprocess.Popen) -> None:
             process.wait(timeout=STOP_TIMEOUT)
         return
     # npm and the backend reloader have children in the same process group.
+    if not process_group_running(process):
+        process.wait()
+        return
     try:
         os.killpg(process.pid, signal.SIGTERM)
     except ProcessLookupError:
         process.wait()
         return
-    try:
-        process.wait(timeout=STOP_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        pass
-    finally:
-        try:
-            os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
-        process.wait()
+    deadline = time.monotonic() + STOP_TIMEOUT
+    while process_group_running(process):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            break
+        time.sleep(min(0.05, remaining))
+    process.wait()
 
 
 def install(npm: str) -> None:
-    for argv, cwd in (
-        ([tool("uv"), "sync", "--locked", "--extra", "server"], ROOT),
-        ([npm, "ci"], WEB),
-    ):
-        print(f"Installing in {cwd}: {' '.join(argv)}", flush=True)
-        process = start_process(argv, cwd, os.environ.copy())
-        try:
-            code = process.wait()
-            if code:
-                raise DevError(f"Installation failed with exit code {code}.")
-        finally:
-            stop_process(process)
+    # The documented uv run command already synchronizes Python dependencies.
+    print(f"Installing in {WEB}: {npm} ci", flush=True)
+    process = start_process([npm, "ci"], WEB, os.environ.copy())
+    try:
+        code = process.wait()
+        if code:
+            raise DevError(f"Installation failed with exit code {code}.")
+    finally:
+        stop_process(process)
     print("Setup complete. Run: uv run --locked --extra server python scripts/dev.py run --fake", flush=True)
 
 
@@ -187,7 +205,7 @@ def run_servers(npm: str, fake: bool) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("setup", help="Install locked Python and frontend dependencies")
+    commands.add_parser("setup", help="Install frontend dependencies after uv run prepares Python")
     run = commands.add_parser("run", help="Start both local development servers")
     run.add_argument("--fake", action="store_true", help="Select existing fake hardware/collection mode; remote settings are unchanged")
     args = parser.parse_args()

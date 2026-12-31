@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import signal
 import socket
 import subprocess
 import sys
@@ -150,3 +151,78 @@ def test_readiness_timeout_is_reported(ports, monkeypatch):
     monkeypatch.setattr(dev, "STARTUP_TIMEOUT", 0.1)
     with pytest.raises(dev.DevError, match="Timed out waiting"):
         dev.wait_ready(f"http://{dev.HOST}:{ports[0]}/", [])
+
+
+def test_setup_does_not_repeat_python_sync(monkeypatch):
+    process = Mock()
+    process.wait.return_value = 0
+    start = Mock(return_value=process)
+    monkeypatch.setattr(dev, "start_process", start)
+    monkeypatch.setattr(dev, "stop_process", Mock())
+    monkeypatch.setattr(dev, "tool", Mock(side_effect=AssertionError("uv run owns Python synchronization")))
+
+    dev.install("npm")
+
+    start.assert_called_once()
+    argv, cwd, _ = start.call_args.args
+    assert argv == ["npm", "ci"]
+    assert cwd == dev.WEB
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX process-group shutdown")
+@pytest.mark.parametrize("cooperative", [True, False])
+def test_child_gets_grace_period_after_parent_exits(tmp_path, monkeypatch, cooperative):
+    ready = tmp_path / "ready"
+    finished = tmp_path / "finished"
+    child_code = """
+from pathlib import Path
+import signal, sys, time
+def finish(signum, frame):
+    time.sleep(0.15)
+    Path(sys.argv[2]).write_text('finished')
+    sys.exit(0)
+signal.signal(signal.SIGTERM, finish if sys.argv[3] == 'cooperative' else signal.SIG_IGN)
+Path(sys.argv[1]).write_text(str(__import__('os').getpid()))
+while True:
+    time.sleep(0.05)
+"""
+    wrapper_code = """
+import subprocess, sys
+child = subprocess.Popen([sys.executable, '-c', *sys.argv[1:]])
+sys.exit(child.wait())
+"""
+    process = dev.start_process([
+        sys.executable, "-c", wrapper_code, child_code, str(ready), str(finished),
+        "cooperative" if cooperative else "stubborn",
+    ], tmp_path, os.environ.copy())
+    monkeypatch.setattr(dev, "STOP_TIMEOUT", 1.0)
+    real_killpg = os.killpg
+    signals = []
+
+    def record_signal(pid, signum):
+        if signum != 0:
+            signals.append((signum, time.monotonic()))
+        return real_killpg(pid, signum)
+
+    monkeypatch.setattr(dev.os, "killpg", record_signal)
+    try:
+        deadline = time.monotonic() + 5
+        while not ready.exists():
+            assert process.poll() is None
+            assert time.monotonic() < deadline, "Child did not become ready"
+            time.sleep(0.02)
+
+        dev.stop_process(process)
+
+        assert process.poll() is not None
+        assert signals[0][0] == signal.SIGTERM
+        if cooperative:
+            assert finished.read_text() == "finished"
+            assert all(signum != signal.SIGKILL for signum, _ in signals)
+        else:
+            assert not finished.exists()
+            signum, kill_time = signals[-1]
+            assert signum == signal.SIGKILL
+            assert kill_time - signals[0][1] >= dev.STOP_TIMEOUT
+    finally:
+        dev.stop_process(process)
