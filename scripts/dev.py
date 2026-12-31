@@ -25,6 +25,7 @@ BACKEND_PORT = 8001
 FRONTEND_PORT = 8080
 STARTUP_TIMEOUT = 30.0
 STOP_TIMEOUT = 5.0
+IS_WINDOWS = os.name == "nt"
 
 
 class DevError(Exception):
@@ -38,6 +39,16 @@ def tool(name: str) -> str:
     return executable
 
 
+def npm_command(npm: str, *args: str) -> list[str]:
+    if not IS_WINDOWS:
+        return [npm, *args]
+    # Avoid cmd.exe and its quoting rules, including installations under Program Files.
+    cli = Path(npm).resolve().parent / "node_modules" / "npm" / "bin" / "npm-cli.js"
+    if not cli.is_file():
+        raise DevError("Cannot find npm-cli.js beside npm. Use a standard Node.js installation or fnm, then retry.")
+    return [tool("node"), str(cli), *args]
+
+
 def check_versions() -> str:
     python_version = (ROOT / ".python-version").read_text().strip()
     if sys.version.split()[0] != python_version:
@@ -48,8 +59,9 @@ def check_versions() -> str:
         raise DevError(".node-version and package.json engines.node must match.")
     executables = {name: tool(name) for name in ("node", "npm")}
     for name, expected in (("node", node_version), ("npm", engines["npm"])):
+        argv = [executables[name], "--version"] if name == "node" else npm_command(executables[name], "--version")
         actual = subprocess.run(
-            [executables[name], "--version"], cwd=ROOT,
+            argv, cwd=ROOT,
             capture_output=True, text=True, check=True, timeout=10,
         ).stdout.strip().removeprefix("v")
         if actual != expected:
@@ -60,7 +72,7 @@ def check_versions() -> str:
 def start_process(argv: list[str], cwd: Path, env: dict[str, str]) -> subprocess.Popen:
     group = (
         {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
-        if os.name == "nt" else {"start_new_session": True}
+        if IS_WINDOWS else {"start_new_session": True}
     )
     return subprocess.Popen(argv, cwd=cwd, env=env, **group)
 
@@ -80,18 +92,22 @@ def process_group_running(process: subprocess.Popen) -> bool:
     return False
 
 
-def stop_process(process: subprocess.Popen) -> None:
-    if os.name == "nt":
+def stop_process(process: subprocess.Popen, *, tree: bool = True) -> None:
+    if IS_WINDOWS:
         if process.poll() is not None:
             return
         try:
             process.send_signal(signal.CTRL_BREAK_EVENT)
             process.wait(timeout=STOP_TIMEOUT)
         except (OSError, subprocess.TimeoutExpired):
-            subprocess.run(
-                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
-            )
+            if tree:
+                subprocess.run(
+                    ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+                )
+            elif process.poll() is None:
+                # Backend runner jobs own separate groups and must survive our exit.
+                process.kill()
             process.wait(timeout=STOP_TIMEOUT)
         return
     # npm and the backend reloader have children in the same process group.
@@ -119,7 +135,7 @@ def stop_process(process: subprocess.Popen) -> None:
 def install(npm: str) -> None:
     # The documented uv run command already synchronizes Python dependencies.
     print(f"Installing in {WEB}: {npm} ci", flush=True)
-    process = start_process([npm, "ci"], WEB, os.environ.copy())
+    process = start_process(npm_command(npm, "ci"), WEB, os.environ.copy())
     try:
         code = process.wait()
         if code:
@@ -132,7 +148,7 @@ def install(npm: str) -> None:
 def check_ports() -> None:
     for port in (BACKEND_PORT, FRONTEND_PORT):
         with socket.socket() as listener:
-            if os.name != "nt":
+            if not IS_WINDOWS:
                 listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 listener.bind((HOST, port))
@@ -167,39 +183,63 @@ def wait_ready(url: str, processes: list[tuple[str, subprocess.Popen]], health: 
     raise DevError(f"Timed out waiting for {url}. See server logs above.")
 
 
+def backend_command() -> list[str]:
+    argv = [sys.executable, "-m", "uvicorn", "lab.server.main:app",
+            "--host", HOST, "--port", str(BACKEND_PORT)]
+    if IS_WINDOWS:
+        argv += ["--workers", "1"]
+    else:
+        argv += ["--reload", "--reload-dir", str(ROOT / "lab"), "--reload-dir", str(ROOT / "robot")]
+    return argv
+
+
+def frontend_command(npm: str) -> list[str]:
+    if IS_WINDOWS:
+        cli = WEB / "node_modules" / "vite" / "bin" / "vite.js"
+        if not cli.is_file():
+            raise DevError("Vite CLI is missing. Run the setup command first.")
+        argv = [tool("node"), str(cli)]
+    else:
+        argv = [npm, "run", "dev", "--"]
+    return [*argv, "--host", HOST, "--port", str(FRONTEND_PORT), "--strictPort"]
+
+
 def run_servers(npm: str, fake: bool) -> None:
-    if os.name == "nt":
-        raise DevError("Combined server supervision currently supports macOS/Linux. Use the separate-terminal commands in README.md on Windows.")
     if importlib.util.find_spec("uvicorn") is None or not (WEB / "node_modules" / "vite").is_dir():
         raise DevError("Server dependencies are missing. Run the setup command first.")
     check_ports()
     env = os.environ.copy()
     if fake:
         env["MTREA_HARDWARE"] = "fake"
+    if IS_WINDOWS:
+        env["UVICORN_RELOAD"] = "false"
+    backend_argv = backend_command()
+    frontend_argv = frontend_command(npm)
     processes: list[tuple[str, subprocess.Popen]] = []
     try:
-        backend = start_process([
-            sys.executable, "-m", "uvicorn", "lab.server.main:app",
-            "--host", HOST, "--port", str(BACKEND_PORT), "--reload",
-            "--reload-dir", str(ROOT / "lab"), "--reload-dir", str(ROOT / "robot"),
-        ], ROOT, env)
+        backend = start_process(backend_argv, ROOT, env)
         processes.append(("Backend", backend))
         wait_ready(f"http://{HOST}:{BACKEND_PORT}/api/health", processes, health=True)
-        frontend = start_process([
-            npm, "run", "dev", "--", "--host", HOST,
-            "--port", str(FRONTEND_PORT), "--strictPort",
-        ], WEB, env)
+        frontend = start_process(frontend_argv, WEB, env)
         processes.append(("Frontend", frontend))
         wait_ready(f"http://{HOST}:{FRONTEND_PORT}/", processes)
         print(f"\nFrontend: http://{HOST}:{FRONTEND_PORT}\nAPI docs: http://{HOST}:{BACKEND_PORT}/docs", flush=True)
         print(f"Hardware: {env.get('MTREA_HARDWARE', 'real')}. Remote configuration is unchanged.", flush=True)
+        if IS_WINDOWS:
+            print("Windows backend reload is disabled; restart this command after Python changes.", flush=True)
         print("Both servers are ready. Press Ctrl+C to stop both.", flush=True)
         while True:
             ensure_running(processes)
             time.sleep(0.2)
     finally:
-        for _, process in reversed(processes):
-            stop_process(process)
+        cleanup_errors = []
+        for name, process in reversed(processes):
+            try:
+                stop_process(process, tree=name != "Backend")
+            except (OSError, subprocess.SubprocessError) as exc:
+                cleanup_errors.append(f"{name}: {exc}")
+        if cleanup_errors:
+            raise DevError("Failed to stop " + "; ".join(cleanup_errors))
 
 
 def main() -> int:
