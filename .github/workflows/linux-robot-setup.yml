@@ -1,0 +1,46 @@
+name: Linux robot setup
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/linux-robot-setup.yml
+      - .node-version
+      - .python-version
+      - .uv-version
+      - pyproject.toml
+      - tools/**
+      - lab/web/package.json
+      - lab/web/package-lock.json
+      - tests/test_bootstrap.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  robot-setup:
+    name: Robot setup (Ubuntu)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      MTREA_HARDWARE: fake
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up with one command
+        run: bash tools/dev/bootstrap.sh setup --robot
+
+      - name: Import the LeRobot modules the backend uses
+        run: tools/robot/.venv/bin/python tools/robot/check_imports.py
+
+      - name: Start and stop both servers without arms
+        run: bash tools/robot/check_startup.sh

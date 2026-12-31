@@ -11,14 +11,12 @@ bootstrap_version() {
 }
 
 bootstrap_platform() {
-    [[ "$(uname -s)" == Darwin ]] || {
-        bootstrap_error 'This script supports macOS. Use bootstrap.ps1 on Windows.'
-        return 1
-    }
-    case "$(uname -m)" in
-        arm64) printf '%s\n' arm64 aarch64-apple-darwin ;;
-        x86_64) printf '%s\n' x64 x86_64-apple-darwin ;;
-        *) bootstrap_error 'Unsupported macOS architecture.'; return 1 ;;
+    case "$(uname -s) $(uname -m)" in
+        'Darwin arm64') printf '%s\n' darwin-arm64 aarch64-apple-darwin ;;
+        'Darwin x86_64') printf '%s\n' darwin-x64 x86_64-apple-darwin ;;
+        'Linux aarch64') printf '%s\n' linux-arm64 aarch64-unknown-linux-gnu ;;
+        'Linux x86_64') printf '%s\n' linux-x64 x86_64-unknown-linux-gnu ;;
+        *) bootstrap_error "Unsupported system: $(uname -s) $(uname -m). Use bootstrap.ps1 on Windows."; return 1 ;;
     esac
 }
 
@@ -36,7 +34,8 @@ bootstrap_verify() {
         bootstrap_error "No unique SHA-256 checksum for $3."
         return 1
     }
-    actual=$(shasum -a 256 "$1")
+    # Ubuntu always has sha256sum; macOS always has shasum.
+    if command -v sha256sum >/dev/null; then actual=$(sha256sum "$1"); else actual=$(shasum -a 256 "$1"); fi
     actual=${actual%% *}
     [[ "$actual" == "$expected" ]] || bootstrap_error "Checksum mismatch for $3."
 }
@@ -79,17 +78,23 @@ bootstrap_node() {
             return 0
         fi
     fi
-    node_home="$TOOLS/node-v$NODE_VERSION-darwin-$NODE_ARCH"
-    filename="node-v$NODE_VERSION-darwin-$NODE_ARCH.tar.gz"
+    node_home="$TOOLS/node-v$NODE_VERSION-$NODE_PLATFORM"
+    filename="node-v$NODE_VERSION-$NODE_PLATFORM.tar.gz"
     if [[ ! -d "$node_home" ]]; then
         bootstrap_unpack "https://nodejs.org/dist/v$NODE_VERSION/$filename" \
             "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt" \
-            "$filename" "node-v$NODE_VERSION-darwin-$NODE_ARCH" "$node_home"
+            "$filename" "node-v$NODE_VERSION-$NODE_PLATFORM" "$node_home"
     fi
     export PATH="$node_home/bin:$PATH"
     hash -r
     NODE_BIN="$node_home/bin/node"
-    version=$("$NODE_BIN" --version)
+    version=$("$NODE_BIN" --version) || {
+        # Minimal Ubuntu installs lack a library the official Node.js build links to.
+        [[ "$NODE_PLATFORM" != linux-* ]] || \
+            bootstrap_error 'Node.js could not start. On Ubuntu: sudo apt install -y libatomic1, then retry.' || return 1
+        bootstrap_error "Could not run $NODE_BIN."
+        return 1
+    }
     [[ "$version" == "v$NODE_VERSION" ]] || { bootstrap_error "Invalid cached Node.js: $node_home"; return 1; }
     NPM_VERSION=$(bootstrap_node_engines) || return 1
     cli="$node_home/lib/node_modules/npm/bin/npm-cli.js"
@@ -150,11 +155,18 @@ bootstrap_main() {
     bootstrap_version "$NODE_VERSION"
     bootstrap_version "$UV_VERSION"
     platform=$(bootstrap_platform) || return 1
-    NODE_ARCH=${platform%%$'\n'*}
+    NODE_PLATFORM=${platform%%$'\n'*}
     UV_TARGET=${platform#*$'\n'}
-    for candidate in curl tar shasum; do
-        command -v "$candidate" >/dev/null || { bootstrap_error "Missing macOS system tool: $candidate"; return 1; }
+    for candidate in curl tar; do
+        command -v "$candidate" >/dev/null || {
+            bootstrap_error "Missing system tool: $candidate. On Ubuntu: sudo apt install -y $candidate"
+            return 1
+        }
     done
+    command -v sha256sum >/dev/null || command -v shasum >/dev/null || {
+        bootstrap_error 'Missing system tool: sha256sum or shasum.'
+        return 1
+    }
     mkdir -p "$TOOLS"
     bootstrap_node
     bootstrap_uv

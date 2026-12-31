@@ -11,6 +11,9 @@ dependencies = [
 
 [tool.uv]
 package = false
+# pynput's optional uinput backend. It has no Linux wheels, so it would need a
+# compiler and kernel headers; web recording turns keyboard listeners off.
+override-dependencies = ["evdev; sys_platform == 'never'"]
 
 [tool.uv.sources]
 mt-rea = { path = "../..", editable = true }

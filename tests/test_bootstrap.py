@@ -99,7 +99,7 @@ else printf '%s\\n' "$PWD" "$*" >> "$UV_LOG"; exit "${CHILD_EXIT:-0}"; fi
     harness = f"""
 set -euo pipefail
 source {shlex.quote(str(checkout / 'tools/dev/bootstrap.sh'))}
-bootstrap_platform() {{ printf '%s\\n' arm64 aarch64-apple-darwin; }}
+bootstrap_platform() {{ printf '%s\\n' darwin-arm64 aarch64-apple-darwin; }}
 bootstrap_download() {{
     printf '%s\\n' "$1" >> "$DOWNLOAD_LOG"
     if [[ "$FAIL_DOWNLOAD" == 1 ]]; then return 72; fi
@@ -189,6 +189,48 @@ def test_bash_robot_uses_separate_locked_project(checkout, bash_release, action)
     failed = run_bash(checkout, bash_release, action, "--robot", exact=True, child_exit=23)
     assert failed.returncode == 23
     assert "setup complete" not in failed.stdout
+
+
+@pytest.mark.skipif(not BASH or os.name == "nt", reason="Bash wrapper")
+@pytest.mark.parametrize(("system", "machine", "expected"), [
+    ("Darwin", "arm64", ["darwin-arm64", "aarch64-apple-darwin"]),
+    ("Darwin", "x86_64", ["darwin-x64", "x86_64-apple-darwin"]),
+    ("Linux", "aarch64", ["linux-arm64", "aarch64-unknown-linux-gnu"]),
+    ("Linux", "x86_64", ["linux-x64", "x86_64-unknown-linux-gnu"]),
+    ("Linux", "riscv64", None),
+])
+def test_bash_selects_release_for_platform(system, machine, expected):
+    result = subprocess.run([BASH, "-c", f"""
+source {shlex.quote(str(ROOT / 'tools/dev/bootstrap.sh'))}
+uname() {{ if [[ "$1" == -s ]]; then echo {system}; else echo {machine}; fi; }}
+bootstrap_platform
+"""], capture_output=True, text=True, timeout=20)
+    assert (result.returncode == 0) == (expected is not None)
+    assert result.stdout.split() == (expected or [])
+
+
+@pytest.mark.skipif(not BASH or os.name == "nt", reason="Bash wrapper")
+def test_bash_names_missing_linux_library_and_keeps_tools_for_retry(checkout, tmp_path):
+    node_home = checkout / ".dev-tools/node-v26.15.1-linux-x64"
+    executable(node_home / "bin/node", "echo 'libatomic.so.1: cannot open shared object file' >&2; exit 127\n")
+    system = tmp_path / "empty"
+    system.mkdir()
+    result = subprocess.run([BASH, "-c", f"""
+set -euo pipefail
+source {shlex.quote(str(checkout / 'tools/dev/bootstrap.sh'))}
+bootstrap_platform() {{ printf '%s\\n' linux-x64 x86_64-unknown-linux-gnu; }}
+bootstrap_main setup
+"""], env={**os.environ, "PATH": f"{system}:/usr/bin:/bin:/usr/sbin:/sbin"},
+        capture_output=True, text=True, timeout=20)
+    assert result.returncode != 0
+    assert "sudo apt install -y libatomic1" in result.stderr
+    assert node_home.is_dir()
+
+
+def test_robot_lock_needs_no_compiler_on_linux():
+    packages = tomllib.loads((ROOT / "tools/robot/uv.lock").read_text())["package"]
+    pynput = next(p for p in packages if p["name"] == "pynput")
+    assert [d["marker"] for d in pynput["dependencies"] if d["name"] == "evdev"] == ["sys_platform == 'never'"]
 
 
 def test_robot_lock_pins_lerobot():

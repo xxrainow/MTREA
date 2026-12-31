@@ -46,7 +46,7 @@ Terms used throughout the code; they are not self-explanatory from names alone.
 
 ## Commands
 
-Git-only onboarding uses `bash tools/dev/bootstrap.sh setup` on macOS and
+Git-only onboarding uses `bash tools/dev/bootstrap.sh setup` on macOS/Linux and
 `powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\dev\bootstrap.ps1 setup`
 on Windows. `run` (Bash `--fake`, PowerShell `-Fake`) delegates to the existing
 development helper; `tools` prepares tools only. The wrappers reuse exact
@@ -64,6 +64,9 @@ plus `mt-rea[server]`). Keep it separate: LeRobot 0.6.1 needs torch <2.12, which
 conflicts with the root lock. Root dependency changes also require
 `uv lock --project tools/robot --python 3.12.9`. `--robot` and `--fake` are exclusive.
 Ports, cameras, calibration, `remote.yaml` and the GPU host are not set up by it.
+Linux (glibc, x64/ARM64) uses the same Bash wrapper; the robot lock overrides
+`evdev` away so no compiler is needed, and `.github/workflows/linux-robot-setup.yml`
+checks setup, imports and fake startup. Real arms on Linux remain unvalidated.
 Windows is x64 only (no ARM64 torch 2.11 wheels; the wrapper refuses).
 `.github/workflows/windows-robot-setup.yml` checks setup, imports and fake startup
 on Windows; real arms on Windows remain unvalidated. `atomic_write` retries

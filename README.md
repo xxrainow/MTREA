@@ -14,7 +14,8 @@ research entry points such as `train.sh` and `serve_policy.sh`.
 
 With Git and repository access, use the bootstrap wrapper to prepare the tools
 and project packages. It needs internet access and the system shell: Bash on
-macOS or Windows PowerShell 5.1+ on Windows. No Homebrew, WinGet, fnm, Python,
+macOS and Ubuntu, or Windows PowerShell 5.1+ on Windows. Ubuntu also needs two
+system packages (`sudo apt install -y curl libatomic1`). No Homebrew, WinGet, fnm, Python,
 uv, or Node.js installation is required beforehand.
 
 #### 1. Get the code (new checkout only)
@@ -29,7 +30,7 @@ the following commands from its root.
 
 #### 2. Prepare tools and packages (first use or dependency changes)
 
-macOS Terminal:
+macOS or Ubuntu terminal:
 
 ```bash
 bash tools/dev/bootstrap.sh setup
@@ -59,13 +60,13 @@ frontend package setup; uv prepares Python **3.12.9** from `.python-version`.
 
 #### 3. Start development (each session)
 
-macOS, normal mode:
+macOS or Ubuntu, normal mode:
 
 ```bash
 bash tools/dev/bootstrap.sh run
 ```
 
-macOS, existing fake hardware/collection mode:
+macOS or Ubuntu, existing fake hardware/collection mode:
 
 ```bash
 bash tools/dev/bootstrap.sh run --fake
@@ -97,16 +98,16 @@ Normal mode inherits `MTREA_HARDWARE` (default: real). Existing fake modes,
 remote connections and robot/GPU-server setup retain their existing behavior.
 On Windows, restart after Python code changes; frontend hot updates remain enabled.
 
-The bootstrap supports Apple Silicon/Intel macOS and ARM64/x64 Windows. Native
-Windows installation and console behavior still require validation on Windows.
-Linux users can use the manual instructions below.
+The bootstrap supports Apple Silicon/Intel macOS, ARM64/x64 Windows and
+ARM64/x64 Linux with glibc (checked on Ubuntu 24.04). Native Windows console
+behavior still requires validation on Windows.
 
 ### Robot PC setup
 
 A computer connected to the SO-101 arms also needs LeRobot. Add `--robot` to
 prepare and use a separate environment for it.
 
-macOS Terminal:
+macOS or Ubuntu terminal:
 
 ```bash
 bash tools/dev/bootstrap.sh setup --robot
@@ -144,12 +145,18 @@ starts both servers in fake mode on GitHub's x64 Windows. It has no arms or
 cameras: calibration, teleoperation, recording and rollout on Windows still
 require validation with real hardware.
 
-On Linux, with the pinned Node.js, npm and uv installed, run the same helper
-directly (replace `setup` with `run` to start):
+On Ubuntu, allow your user to open the arms' serial ports, then log out and in:
 
 ```bash
-uv run --locked --project tools/robot --python 3.12.9 python tools/dev/dev.py setup
+sudo usermod -aG dialout $USER
 ```
+
+Detect the ports on the Devices page there too; they are usually `/dev/ttyACM0`
+and `/dev/ttyACM1`. The robot environment takes about 5.5 GB, because the Linux
+torch package includes CUDA libraries. No compiler is needed: `evdev`, an optional
+keyboard backend without Linux wheels, is left out.
+`.github/workflows/linux-robot-setup.yml` checks setup, imports and fake startup
+on Ubuntu 24.04; real arms on Ubuntu still require validation.
 
 Each robot PC still needs its own serial ports and cameras in `robot/configs/`,
 calibration from the Devices page and, for the GPU host, `robot/configs/remote.yaml`.
