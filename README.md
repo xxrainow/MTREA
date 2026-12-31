@@ -4,7 +4,51 @@ Multi-Task Retentive Embodiment Adaptation
 
 ## Local development
 
-Run the backend and frontend in separate terminals.
+Use the development helper to install dependencies and run both servers in one
+terminal. The individual commands remain available below.
+
+### Quick start
+
+Install Git, [uv](https://docs.astral.sh/uv/getting-started/installation/), and
+Node.js **26.15.1** with npm **11.21.3**. The helper checks these versions and the
+Python version in `.python-version`; it does not install or switch Node.js for
+you. A Node version manager such as [fnm](https://github.com/Schniz/fnm) can read
+the committed `.node-version` file.
+
+```bash
+git clone https://github.com/xxrainow/MTREA.git
+cd MTREA
+# If fnm is installed and configured in your shell:
+fnm install
+fnm use
+
+uv run --locked --extra server python scripts/dev.py setup
+uv run --locked --extra server python scripts/dev.py run --fake
+```
+
+`setup` runs `uv sync --locked --extra server` and `npm ci` in their respective
+directories. Neither command updates the lockfiles. `npm ci` replaces an
+existing frontend `node_modules` directory.
+
+`run` starts Uvicorn with reload on port 8001, waits for `/api/health`, then
+starts Vite on port 8080. Both bind to `127.0.0.1`. Open
+http://127.0.0.1:8080 when the helper reports that both servers are ready. The
+terminal shows both servers' logs. Ctrl+C stops both servers and their reload
+children; if either server exits or fails to become ready, the other is stopped.
+An occupied port is reported instead of stopping an existing process.
+
+`--fake` only selects the existing `MTREA_HARDWARE=fake` robot/collection mode.
+It does not start fake training or a policy server and does not disable remote
+connections configured in `robot/configs/remote.yaml`. Without `--fake`, the
+existing `MTREA_HARDWARE` environment setting (default: real) is preserved.
+The helper does not edit hardware or remote configuration, load `.env`, install
+LeRobot/CUDA, or manage robot-PC/GPU-server environments. Existing runner jobs
+retain their own lifecycle; this command supervises only the development servers.
+
+Combined `run` currently supports macOS/Linux. Windows users should use the
+separate-terminal commands below; the helper refuses combined startup there.
+This preserves the existing lifetime of independently owned runner jobs rather
+than applying Windows process-tree termination to them.
 
 ### Development environment setup
 
@@ -67,7 +111,7 @@ In a separate terminal, from the repository root:
 
 ```bash
 cd lab/web
-npm install
+npm ci
 ```
 
 ### Start the frontend
