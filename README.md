@@ -129,8 +129,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\dev\bootstrap.ps1 ru
 This installs LeRobot 0.6.1 (motor control, recording and async inference
 client) with the backend into `tools/robot/.venv`, using versions recorded in
 `tools/robot/uv.lock`. It is separate from the root `.venv` because LeRobot
-requires an older torch. `--robot` cannot be combined with `--fake`, and it
+requires an older torch. There is no environment to activate: `run --robot`
+selects it for the servers it starts. `--robot` cannot be combined with `--fake`, and it
 preserves an existing `MTREA_HARDWARE` setting (default: real).
+
+Windows needs an x64 PC; LeRobot's dependencies have no ARM64 Windows packages,
+so `-Robot` stops there with an explanation. The checked-in serial ports are
+macOS names: detect each arm's `COM` port on the Devices page before connecting.
+Camera numbers can also differ, so check both previews and adjust
+`robot/configs/cameras.yaml`.
+
+`.github/workflows/windows-robot-setup.yml` runs this setup, imports LeRobot and
+starts both servers in fake mode on GitHub's x64 Windows. It has no arms or
+cameras: calibration, teleoperation, recording and rollout on Windows still
+require validation with real hardware.
 
 On Linux, with the pinned Node.js, npm and uv installed, run the same helper
 directly (replace `setup` with `run` to start):

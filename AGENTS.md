@@ -64,6 +64,11 @@ plus `mt-rea[server]`). Keep it separate: LeRobot 0.6.1 needs torch <2.12, which
 conflicts with the root lock. Root dependency changes also require
 `uv lock --project tools/robot --python 3.12.9`. `--robot` and `--fake` are exclusive.
 Ports, cameras, calibration, `remote.yaml` and the GPU host are not set up by it.
+Windows is x64 only (no ARM64 torch 2.11 wheels; the wrapper refuses).
+`.github/workflows/windows-robot-setup.yml` checks setup, imports and fake startup
+on Windows; real arms on Windows remain unvalidated. `atomic_write` retries
+PermissionError on Windows for up to 0.5 s, because replacing a status file fails
+while the web server is reading it.
 
 Local development setup/run: `uv run --locked --extra server python tools/dev/dev.py setup`
 lets `uv run` synchronize Python dependencies once, then runs `npm ci` without

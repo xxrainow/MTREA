@@ -217,7 +217,7 @@ def windows_release(tmp_path):
     return fixtures
 
 
-def run_powershell(checkout, fixtures, action="setup", *, exact=False, wrong=False, corrupt=False, fake=True, robot=False):
+def run_powershell(checkout, fixtures, action="setup", *, exact=False, wrong=False, corrupt=False, fake=True, robot=False, node_arch="x64"):
     def quote(value):
         return "'" + str(value).replace("'", "''") + "'"
 
@@ -230,7 +230,7 @@ $ErrorActionPreference = 'Stop'
 $env:FIXTURES = {quote(fixtures)}
 $script:ExactTools = ${str(exact).lower()}
 $script:WrongTools = ${str(wrong).lower()}
-function Get-BootstrapPlatform {{ return @{{Node='x64'; Uv='x86_64-pc-windows-msvc'}} }}
+function Get-BootstrapPlatform {{ return @{{Node='{node_arch}'; Uv='x86_64-pc-windows-msvc'}} }}
 function Get-Command {{
     param($Name, $CommandType, $ErrorAction)
     if ($script:ExactTools -or $script:WrongTools) {{ return [pscustomobject]@{{Source=(Join-Path $script:BootstrapRoot "system/$Name")}} }}
@@ -308,6 +308,14 @@ def test_powershell_robot_uses_separate_locked_project(checkout, windows_release
     assert command["arguments"] == [
         "run", "--locked", "--project", "tools/robot", "--python", "3.12.9", "python", "tools/dev/dev.py", action,
     ]
+
+
+@pytest.mark.skipif(not PWSH, reason="PowerShell is not installed")
+def test_powershell_robot_refuses_arm64_before_downloading(checkout, windows_release):
+    result = run_powershell(checkout, windows_release, "setup", fake=False, robot=True, node_arch="arm64")
+    assert result.returncode != 0
+    assert "needs x64 Windows" in result.stderr
+    assert not (checkout / "downloads.log").exists()
 
 
 @pytest.mark.skipif(not PWSH, reason="PowerShell is not installed")

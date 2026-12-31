@@ -2,6 +2,7 @@
 
 import json
 import math
+import os
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -12,12 +13,22 @@ from robot.config import CAMERAS
 
 
 PREPARATION_SECONDS = 3.0
+REPLACE_TIMEOUT_S = 0.5
 
 
 def atomic_write(path: Path, content: bytes) -> None:
     pending = path.with_suffix(path.suffix + ".tmp")
     pending.write_bytes(content)
-    pending.replace(path)
+    deadline = time.monotonic() + REPLACE_TIMEOUT_S
+    while True:
+        try:
+            pending.replace(path)
+            return
+        except PermissionError:
+            # Windows refuses to replace a file while a status reader has it open.
+            if os.name != "nt" or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.005)
 
 
 class TelemetryWriter:

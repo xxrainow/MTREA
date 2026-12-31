@@ -139,6 +139,9 @@ function Invoke-Bootstrap {
     if ($UseFake -and $Command -ne 'run') { throw 'Only run accepts -Fake.' }
     if ($UseRobot -and ($UseFake -or $Command -eq 'tools')) { throw 'Only setup and run accept -Robot, without -Fake.' }
     $script:BootstrapPlatform = Get-BootstrapPlatform
+    if ($UseRobot -and $script:BootstrapPlatform.Node -ne 'x64') {
+        throw 'The robot environment needs x64 Windows: torch and other LeRobot dependencies have no ARM64 Windows packages.'
+    }
     $script:BootstrapTools = Join-Path $script:BootstrapRoot '.dev-tools'
     $script:BootstrapNodeVersion = (Get-Content -LiteralPath (Join-Path $script:BootstrapRoot '.node-version') -Raw).Trim()
     $script:BootstrapUvVersion = (Get-Content -LiteralPath (Join-Path $script:BootstrapRoot '.uv-version') -Raw).Trim()
