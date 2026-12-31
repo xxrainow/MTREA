@@ -134,11 +134,14 @@ bootstrap_uv() {
 }
 
 bootstrap_main() {
-    local action="${1:-setup}" platform candidate
+    local action="${1:-setup}" platform candidate robot=0
     if [[ $# -gt 0 ]]; then shift; fi
-    case "$action" in setup|run|tools) ;; *) bootstrap_error 'Usage: bootstrap.sh [setup|run [--fake]|tools]' || return 2 ;; esac
-    if [[ $# -gt 0 ]] && ! [[ "$action" == run && $# -eq 1 && "$1" == --fake ]]; then
-        bootstrap_error 'Only run accepts --fake.' || return 2
+    case "$action" in setup|run|tools) ;; *) bootstrap_error 'Usage: bootstrap.sh [setup [--robot]|run [--fake|--robot]|tools]' || return 2 ;; esac
+    if [[ $# -eq 1 && "$1" == --robot && "$action" != tools ]]; then
+        robot=1
+        shift
+    elif [[ $# -gt 0 ]] && ! [[ "$action" == run && $# -eq 1 && "$1" == --fake ]]; then
+        bootstrap_error 'Only run accepts --fake; setup and run accept --robot; use one option.' || return 2
     fi
     ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
     TOOLS="$ROOT/.dev-tools"
@@ -160,6 +163,15 @@ bootstrap_main() {
         return 0
     fi
     cd "$ROOT"
+    if [[ "$robot" == 1 ]]; then
+        # uv does not look for the root .python-version from a nested project.
+        "$UV_BIN" run --locked --project tools/robot --python "$(tr -d '\r\n' < .python-version)" \
+            python tools/dev/dev.py "$action"
+        if [[ "$action" == setup ]]; then
+            printf 'Robot PC setup complete. Start with: bash tools/dev/bootstrap.sh run --robot\n'
+        fi
+        return 0
+    fi
     "$UV_BIN" run --locked --extra server python tools/dev/dev.py "$action" "$@"
     if [[ "$action" == setup ]]; then
         printf 'Bootstrap setup complete. Start with: bash tools/dev/bootstrap.sh run\n'

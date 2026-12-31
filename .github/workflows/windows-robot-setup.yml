@@ -1,0 +1,73 @@
+name: Windows robot setup
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/windows-robot-setup.yml
+      - .node-version
+      - .python-version
+      - .uv-version
+      - pyproject.toml
+      - tools/**
+      - lab/core/recording_telemetry.py
+      - lab/web/package.json
+      - lab/web/package-lock.json
+      - tests/test_atomic_write.py
+      - tests/test_bootstrap.py
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  robot-setup:
+    name: Robot setup (Windows x64)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      MTREA_HARDWARE: fake
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Windows PowerShell 5.1, the version the README asks for.
+      - name: Set up with one command
+        shell: cmd
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\dev\bootstrap.ps1 setup -Robot
+
+      - name: Import the LeRobot modules the backend uses
+        shell: cmd
+        run: tools\robot\.venv\Scripts\python.exe tools\robot\check_imports.py
+
+      - name: Start both servers without arms
+        shell: powershell
+        run: |
+          $arguments = '-NoProfile -ExecutionPolicy Bypass -File .\tools\dev\bootstrap.ps1 run -Robot'
+          $server = Start-Process powershell -ArgumentList $arguments -PassThru -NoNewWindow `
+            -RedirectStandardOutput run.log -RedirectStandardError run.err
+          $ready = $false
+          for ($i = 0; $i -lt 60 -and -not $server.HasExited; $i++) {
+            if (Select-String -Path run.log -Pattern 'Both servers are ready' -Quiet) { $ready = $true; break }
+            Start-Sleep -Seconds 1
+          }
+          if ($ready) { $health = (Invoke-RestMethod http://127.0.0.1:8080/api/health).status }
+          Get-Content run.log, run.err
+          taskkill /PID $server.Id /T /F | Out-Null
+          if ($health -ne 'ok') { throw 'The servers did not become ready.' }
+          exit 0
+
+      - name: Test the wrapper and status files
+        shell: powershell
+        run: |
+          $uv = Get-ChildItem .dev-tools\uv-*\uv.exe | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $uv) { $uv = 'uv' }
+          & $uv run --locked pytest -ra tests/test_bootstrap.py tests/test_atomic_write.py
+          exit $LASTEXITCODE

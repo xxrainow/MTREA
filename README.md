@@ -101,6 +101,67 @@ The bootstrap supports Apple Silicon/Intel macOS and ARM64/x64 Windows. Native
 Windows installation and console behavior still require validation on Windows.
 Linux users can use the manual instructions below.
 
+### Robot PC setup
+
+A computer connected to the SO-101 arms also needs LeRobot. Add `--robot` to
+prepare and use a separate environment for it.
+
+macOS Terminal:
+
+```bash
+bash tools/dev/bootstrap.sh setup --robot
+```
+
+```bash
+bash tools/dev/bootstrap.sh run --robot
+```
+
+Windows PowerShell:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\dev\bootstrap.ps1 setup -Robot
+```
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\dev\bootstrap.ps1 run -Robot
+```
+
+This installs LeRobot 0.6.1 (motor control, recording and async inference
+client) with the backend into `tools/robot/.venv`, using versions recorded in
+`tools/robot/uv.lock`. It is separate from the root `.venv` because LeRobot
+requires an older torch. There is no environment to activate: `run --robot`
+selects it for the servers it starts. `--robot` cannot be combined with `--fake`, and it
+preserves an existing `MTREA_HARDWARE` setting (default: real).
+
+Windows needs an x64 PC; LeRobot's dependencies have no ARM64 Windows packages,
+so `-Robot` stops there with an explanation. The checked-in serial ports are
+macOS names: detect each arm's `COM` port on the Devices page before connecting.
+Camera numbers can also differ, so check both previews and adjust
+`robot/configs/cameras.yaml`.
+
+`.github/workflows/windows-robot-setup.yml` runs this setup, imports LeRobot and
+starts both servers in fake mode on GitHub's x64 Windows. It has no arms or
+cameras: calibration, teleoperation, recording and rollout on Windows still
+require validation with real hardware.
+
+On Linux, with the pinned Node.js, npm and uv installed, run the same helper
+directly (replace `setup` with `run` to start):
+
+```bash
+uv run --locked --project tools/robot --python 3.12.9 python tools/dev/dev.py setup
+```
+
+Each robot PC still needs its own serial ports and cameras in `robot/configs/`,
+calibration from the Devices page and, for the GPU host, `robot/configs/remote.yaml`.
+This command does not set up the GPU server.
+
+After changing dependencies in the root `pyproject.toml` or
+`tools/robot/pyproject.toml`, refresh this lock as well:
+
+```bash
+uv lock --project tools/robot --python 3.12.9
+```
+
 ### Manual tool setup and startup (optional)
 
 Use this path if you prefer to manage your own uv and Node.js installations.
@@ -303,7 +364,8 @@ It does not start fake training or a policy server and does not disable remote
 connections configured in `robot/configs/remote.yaml`. Without `--fake`, the
 existing `MTREA_HARDWARE` environment setting (default: real) is preserved.
 The helper does not edit hardware or remote configuration, load `.env`, install
-LeRobot/CUDA, or manage robot-PC/GPU-server environments. Existing runner jobs
+LeRobot/CUDA itself, or manage GPU-server environments; see
+[Robot PC setup](#robot-pc-setup) for LeRobot. Existing runner jobs
 retain their own lifecycle; this command supervises only the development servers.
 
 The same setup/run commands support macOS, Linux, and Windows PowerShell once
@@ -343,9 +405,9 @@ inspection tools. Run Python commands with `uv run --locked`; there is no need
 to activate the virtual environment manually.
 
 Use the committed lockfile for initial setup. Run `uv lock` when changing
-dependencies, rather than as part of onboarding. Robot-PC and GPU-server
-environments, including LeRobot, device configuration and CUDA, require
-separate setup.
+dependencies, rather than as part of onboarding. Robot PCs use the separate
+[Robot PC setup](#robot-pc-setup). GPU-server environments, including LeRobot
+and CUDA, require separate setup.
 
 #### Backend installation
 
