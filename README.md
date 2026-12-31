@@ -12,39 +12,133 @@ research entry points such as `train.sh` and `serve_policy.sh`.
 
 ### Quick start
 
-With Git and repository access, use the bootstrap wrapper to prepare the tools
-and project packages. It needs internet access and the system shell: Bash on
-macOS and Ubuntu, or Windows PowerShell 5.1+ on Windows. Ubuntu also needs two
-system packages (`sudo apt install -y curl libatomic1`). No Homebrew, WinGet, fnm, Python,
-uv, or Node.js installation is required beforehand.
+Get the code, then choose **one** setup. You do not need both.
 
-#### 1. Get the code (new checkout only)
+| Your computer | Follow |
+| --- | --- |
+| No robot connected: fake mode or development | [Option A](#option-a-no-robot-fake-mode-or-development) |
+| SO-101 arms connected | [Option B](#option-b-robot-pc) |
+
+#### 1. Get the code (everyone, first use only)
+
+Git, repository access and internet access are required. Homebrew, WinGet, fnm,
+Python, uv and Node.js do not need to be installed beforehand.
+
+On Ubuntu, install these system packages first:
+
+```bash
+sudo apt install -y git curl libatomic1
+```
+
+macOS, Ubuntu and Windows:
 
 ```bash
 git clone https://github.com/xxrainow/MTREA.git
 cd MTREA
 ```
 
-Already cloned? Receive the shared updates in your existing checkout and run
-the following commands from its root.
+Run all the following commands from this directory. Already cloned? Receive the
+shared updates in your existing checkout instead.
 
-#### 2. Prepare tools and packages (first use or dependency changes)
+#### 2. Set up and run (choose one)
 
-macOS or Ubuntu terminal:
+Run `setup` on first use and after dependency changes, and `run` each session.
+
+##### Option A: No robot (fake mode or development)
+
+For UI development and trying the pages with simulated arms.
+
+macOS or Ubuntu, set up:
 
 ```bash
 bash tools/dev/bootstrap.sh setup
 ```
 
-Windows PowerShell:
+macOS or Ubuntu, run:
+
+```bash
+bash tools/dev/bootstrap.sh run --fake
+```
+
+Windows PowerShell, set up:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\dev\bootstrap.ps1 setup
 ```
 
-The Windows execution-policy option applies only to that PowerShell process;
-it does not change the machine's persistent policy. Organization policies may
-still restrict script execution.
+Windows PowerShell, run:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\dev\bootstrap.ps1 run -Fake
+```
+
+To browse real datasets or work with the GPU server without arms, run without
+`--fake` (Windows: `-Fake`). This setup has no LeRobot, so connecting arms,
+calibration and recording need Option B.
+
+##### Option B: Robot PC
+
+For a computer connected to the SO-101 arms. It also installs LeRobot, in a
+separate environment. Option A's `setup` is not needed.
+
+macOS or Ubuntu, set up:
+
+```bash
+bash tools/dev/bootstrap.sh setup --robot
+```
+
+macOS or Ubuntu, run:
+
+```bash
+bash tools/dev/bootstrap.sh run --robot
+```
+
+On Ubuntu, also allow your user to open the arms' serial ports once, then log
+out and in:
+
+```bash
+sudo usermod -aG dialout $USER
+```
+
+Windows PowerShell, set up:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\dev\bootstrap.ps1 setup -Robot
+```
+
+Windows PowerShell, run:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\dev\bootstrap.ps1 run -Robot
+```
+
+After the first start, on each robot PC:
+
+1. On the Devices page, detect both arms' ports. The checked-in ports are macOS
+   names; Windows uses `COM` ports and Ubuntu usually `/dev/ttyACM0` and
+   `/dev/ttyACM1`.
+2. Calibrate both arms on the Devices page.
+3. Check both camera previews and adjust `robot/configs/cameras.yaml` if the
+   camera numbers differ.
+
+#### 3. Open and stop
+
+After `Both servers are ready`, open http://127.0.0.1:8080. Check
+http://127.0.0.1:8080/api/health for `{"status":"ok"}` and
+http://127.0.0.1:8080/api/hardware/config for the selected `real`/`fake` mode.
+Stop both servers with **Ctrl+C**, then repeat `run` to restart.
+
+Using the GPU host also requires `robot/configs/remote.yaml`, with either option.
+These commands do not set up the GPU server.
+
+### Setup details
+
+Supported systems are Apple Silicon/Intel macOS, ARM64/x64 Windows and ARM64/x64
+Linux with glibc (checked on Ubuntu 24.04). Option B needs x64 on Windows:
+LeRobot's dependencies have no ARM64 Windows packages, so `-Robot` stops there
+with an explanation. Native Windows console behavior still requires validation.
+
+#### Tools
 
 The wrapper reuses Node.js/npm only when **both** versions match
 `.node-version` and `lab/web/package.json`. Otherwise it downloads the pinned
@@ -58,109 +152,33 @@ against their published checksum files before extraction. npm updates use the
 official npm registry. The wrapper then runs the existing locked Python and
 frontend package setup; uv prepares Python **3.12.9** from `.python-version`.
 
-#### 3. Start development (each session)
-
-macOS or Ubuntu, normal mode:
-
-```bash
-bash tools/dev/bootstrap.sh run
-```
-
-macOS or Ubuntu, existing fake hardware/collection mode:
-
-```bash
-bash tools/dev/bootstrap.sh run --fake
-```
-
-Windows PowerShell, normal mode:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\dev\bootstrap.ps1 run
-```
-
-Windows PowerShell, existing fake hardware/collection mode:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\dev\bootstrap.ps1 run -Fake
-```
-
 These wrappers select tools only for their child processes. They do not edit
 shell profiles or global PATH, so use the wrapper again in a new terminal;
 there is no separate `fnm use` step. `run` checks tools again but does not repeat
 `npm ci`. Use `setup` after frontend dependency changes. If you only want to
 prepare tools without installing project packages, replace `setup` with `tools`.
 
-After `Both servers are ready`, open http://127.0.0.1:8080. Check
-http://127.0.0.1:8080/api/health for `{"status":"ok"}` and
-http://127.0.0.1:8080/api/hardware/config for the selected `real`/`fake` mode.
-Stop both development servers with **Ctrl+C**, then repeat `run` to restart.
-Normal mode inherits `MTREA_HARDWARE` (default: real). Existing fake modes,
-remote connections and robot/GPU-server setup retain their existing behavior.
-On Windows, restart after Python code changes; frontend hot updates remain enabled.
+On Windows, restart after Python code changes; frontend hot updates remain
+enabled. The execution-policy option applies only to that PowerShell process;
+organization policies may still restrict script execution.
 
-The bootstrap supports Apple Silicon/Intel macOS, ARM64/x64 Windows and
-ARM64/x64 Linux with glibc (checked on Ubuntu 24.04). Native Windows console
-behavior still requires validation on Windows.
+#### Robot environment
 
-### Robot PC setup
-
-A computer connected to the SO-101 arms also needs LeRobot. Add `--robot` to
-prepare and use a separate environment for it.
-
-macOS or Ubuntu terminal:
-
-```bash
-bash tools/dev/bootstrap.sh setup --robot
-```
-
-```bash
-bash tools/dev/bootstrap.sh run --robot
-```
-
-Windows PowerShell:
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\dev\bootstrap.ps1 setup -Robot
-```
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\dev\bootstrap.ps1 run -Robot
-```
-
-This installs LeRobot 0.6.1 (motor control, recording and async inference
+Option B installs LeRobot 0.6.1 (motor control, recording and async inference
 client) with the backend into `tools/robot/.venv`, using versions recorded in
 `tools/robot/uv.lock`. It is separate from the root `.venv` because LeRobot
 requires an older torch. There is no environment to activate: `run --robot`
-selects it for the servers it starts. `--robot` cannot be combined with `--fake`, and it
-preserves an existing `MTREA_HARDWARE` setting (default: real).
+selects it for the servers it starts. `--robot` cannot be combined with `--fake`.
+Without `--fake`, an existing `MTREA_HARDWARE` setting is preserved (default: real).
 
-Windows needs an x64 PC; LeRobot's dependencies have no ARM64 Windows packages,
-so `-Robot` stops there with an explanation. The checked-in serial ports are
-macOS names: detect each arm's `COM` port on the Devices page before connecting.
-Camera numbers can also differ, so check both previews and adjust
-`robot/configs/cameras.yaml`.
+On Linux the robot environment takes about 5.5 GB, because the torch package
+includes CUDA libraries. No compiler is needed: `evdev`, an optional keyboard
+backend without Linux wheels, is left out.
 
-`.github/workflows/windows-robot-setup.yml` runs this setup, imports LeRobot and
-starts both servers in fake mode on GitHub's x64 Windows. It has no arms or
-cameras: calibration, teleoperation, recording and rollout on Windows still
-require validation with real hardware.
-
-On Ubuntu, allow your user to open the arms' serial ports, then log out and in:
-
-```bash
-sudo usermod -aG dialout $USER
-```
-
-Detect the ports on the Devices page there too; they are usually `/dev/ttyACM0`
-and `/dev/ttyACM1`. The robot environment takes about 5.5 GB, because the Linux
-torch package includes CUDA libraries. No compiler is needed: `evdev`, an optional
-keyboard backend without Linux wheels, is left out.
-`.github/workflows/linux-robot-setup.yml` checks setup, imports and fake startup
-on Ubuntu 24.04; real arms on Ubuntu still require validation.
-
-Each robot PC still needs its own serial ports and cameras in `robot/configs/`,
-calibration from the Devices page and, for the GPU host, `robot/configs/remote.yaml`.
-This command does not set up the GPU server.
+`.github/workflows/windows-robot-setup.yml` and `linux-robot-setup.yml` check
+setup, LeRobot imports and fake startup on x64 Windows and Ubuntu 24.04. They
+have no arms or cameras: calibration, teleoperation, recording and rollout on
+Windows and Ubuntu still require validation with real hardware.
 
 After changing dependencies in the root `pyproject.toml` or
 `tools/robot/pyproject.toml`, refresh this lock as well:
@@ -372,7 +390,7 @@ connections configured in `robot/configs/remote.yaml`. Without `--fake`, the
 existing `MTREA_HARDWARE` environment setting (default: real) is preserved.
 The helper does not edit hardware or remote configuration, load `.env`, install
 LeRobot/CUDA itself, or manage GPU-server environments; see
-[Robot PC setup](#robot-pc-setup) for LeRobot. Existing runner jobs
+[Option B](#option-b-robot-pc) for LeRobot. Existing runner jobs
 retain their own lifecycle; this command supervises only the development servers.
 
 The same setup/run commands support macOS, Linux, and Windows PowerShell once
@@ -413,7 +431,7 @@ to activate the virtual environment manually.
 
 Use the committed lockfile for initial setup. Run `uv lock` when changing
 dependencies, rather than as part of onboarding. Robot PCs use the separate
-[Robot PC setup](#robot-pc-setup). GPU-server environments, including LeRobot
+[Option B](#option-b-robot-pc). GPU-server environments, including LeRobot
 and CUDA, require separate setup.
 
 #### Backend installation

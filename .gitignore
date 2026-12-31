@@ -55,3 +55,5 @@ Thumbs.db
 .vscode/
 *.swp
 
+# Personal Korean README
+README.ko.md
