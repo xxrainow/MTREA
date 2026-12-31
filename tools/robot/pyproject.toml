@@ -1,0 +1,16 @@
+# Robot-PC environment. Separate from the root lock because LeRobot 0.6.1
+# requires an older torch than the development environment.
+[project]
+name = "mt-rea-robot-pc"
+version = "0.0.0"
+requires-python = "==3.12.*"
+dependencies = [
+    "mt-rea[server]",
+    "lerobot[feetech,async,core-scripts]==0.6.1",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+mt-rea = { path = "../..", editable = true }

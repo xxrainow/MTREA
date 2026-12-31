@@ -1,7 +1,8 @@
 param(
     [ValidateSet('setup', 'run', 'tools')]
     [string]$Action = 'setup',
-    [switch]$Fake
+    [switch]$Fake,
+    [switch]$Robot
 )
 
 # Keep PATH changes inside this process; never edit a user's shell profile.
@@ -134,8 +135,9 @@ function Initialize-BootstrapUv {
 }
 
 function Invoke-Bootstrap {
-    param([string]$Command, [bool]$UseFake)
+    param([string]$Command, [bool]$UseFake, [bool]$UseRobot = $false)
     if ($UseFake -and $Command -ne 'run') { throw 'Only run accepts -Fake.' }
+    if ($UseRobot -and ($UseFake -or $Command -eq 'tools')) { throw 'Only setup and run accept -Robot, without -Fake.' }
     $script:BootstrapPlatform = Get-BootstrapPlatform
     $script:BootstrapTools = Join-Path $script:BootstrapRoot '.dev-tools'
     $script:BootstrapNodeVersion = (Get-Content -LiteralPath (Join-Path $script:BootstrapRoot '.node-version') -Raw).Trim()
@@ -159,9 +161,17 @@ function Invoke-Bootstrap {
             return
         }
         $arguments = @('run', '--locked', '--extra', 'server', 'python', 'tools/dev/dev.py', $Command)
+        if ($UseRobot) {
+            # uv does not look for the root .python-version from a nested project.
+            $python = (Get-Content -LiteralPath (Join-Path $script:BootstrapRoot '.python-version') -Raw).Trim()
+            $arguments = @('run', '--locked', '--project', 'tools/robot', '--python', $python,
+                'python', 'tools/dev/dev.py', $Command)
+        }
         if ($UseFake) { $arguments += '--fake' }
         Invoke-BootstrapCommand $script:BootstrapUv $arguments
-        if ($Command -eq 'setup') {
+        if ($Command -eq 'setup' -and $UseRobot) {
+            Write-Host 'Robot PC setup complete. Start with: powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\dev\bootstrap.ps1 run -Robot'
+        } elseif ($Command -eq 'setup') {
             Write-Host 'Bootstrap setup complete. Start with: powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\dev\bootstrap.ps1 run'
             Write-Host 'For existing fake hardware mode, add -Fake.'
         }
@@ -175,7 +185,7 @@ function Invoke-Bootstrap {
 if ($MyInvocation.InvocationName -ne '.') {
     $ErrorActionPreference = 'Stop'
     try {
-        Invoke-Bootstrap $Action $Fake.IsPresent
+        Invoke-Bootstrap $Action $Fake.IsPresent $Robot.IsPresent
     } catch {
         [Console]::Error.WriteLine("Error: $($_.Exception.Message)")
         exit 1

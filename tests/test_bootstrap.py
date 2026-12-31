@@ -8,6 +8,7 @@ import shlex
 import shutil
 import subprocess
 import tarfile
+import tomllib
 import zipfile
 
 import pytest
@@ -31,6 +32,7 @@ def checkout(tmp_path):
         shutil.copyfile(ROOT / "tools" / "dev" / name, root / "tools" / "dev" / name)
     (root / ".node-version").write_text("26.15.1\n")
     (root / ".uv-version").write_text("0.12.19\n")
+    (root / ".python-version").write_text("3.12.9\n")
     (root / "lab" / "web").mkdir(parents=True)
     (root / "lab" / "web" / "package.json").write_text(json.dumps({
         "engines": {"node": "26.15.1", "npm": "11.21.3"},
@@ -171,9 +173,27 @@ def test_bash_failed_download_is_not_published_and_retry_works(checkout, bash_re
 def test_bash_child_failure_and_invalid_arguments(checkout, bash_release):
     result = run_bash(checkout, bash_release, "setup", exact=True, child_exit=23)
     assert result.returncode == 23
-    invalid = run_bash(checkout, bash_release, "setup", "--fake")
-    assert invalid.returncode == 2
+    for args in (("setup", "--fake"), ("tools", "--robot"), ("run", "--fake", "--robot"), ("run", "--robot", "--fake")):
+        assert run_bash(checkout, bash_release, *args).returncode == 2
     assert not (checkout / "downloads.log").exists()
+
+
+@pytest.mark.skipif(not BASH or os.name == "nt", reason="Bash/macOS tool layout")
+@pytest.mark.parametrize("action", ["setup", "run"])
+def test_bash_robot_uses_separate_locked_project(checkout, bash_release, action):
+    result = run_bash(checkout, bash_release, action, "--robot", exact=True)
+    assert result.returncode == 0, result.stderr
+    assert (checkout / "uv.log").read_text().splitlines() == [
+        str(checkout), f"run --locked --project tools/robot --python 3.12.9 python tools/dev/dev.py {action}",
+    ]
+    failed = run_bash(checkout, bash_release, action, "--robot", exact=True, child_exit=23)
+    assert failed.returncode == 23
+    assert "setup complete" not in failed.stdout
+
+
+def test_robot_lock_pins_lerobot():
+    packages = tomllib.loads((ROOT / "tools/robot/uv.lock").read_text())["package"]
+    assert [p["version"] for p in packages if p["name"] == "lerobot"] == ["0.6.1"]
 
 
 @pytest.fixture
@@ -197,7 +217,7 @@ def windows_release(tmp_path):
     return fixtures
 
 
-def run_powershell(checkout, fixtures, action="setup", *, exact=False, wrong=False, corrupt=False):
+def run_powershell(checkout, fixtures, action="setup", *, exact=False, wrong=False, corrupt=False, fake=True, robot=False):
     def quote(value):
         return "'" + str(value).replace("'", "''") + "'"
 
@@ -247,7 +267,7 @@ Set-Content -LiteralPath (Join-Path $system 'npm-cli.js') -Value '11.21.3'
 $previousPath = $env:PATH
 $previousLocation = (Get-Location).Path
 try {{
-    Invoke-Bootstrap {quote(action)} $true
+    Invoke-Bootstrap {quote(action)} ${str(fake).lower()} ${str(robot).lower()}
     if ($env:PATH -cne $previousPath -or (Get-Location).Path -ne $previousLocation) {{ throw 'Leaked process settings' }}
 }} catch {{
     if ($env:PATH -cne $previousPath -or (Get-Location).Path -ne $previousLocation) {{ throw 'Leaked process settings' }}
@@ -277,6 +297,24 @@ def test_powershell_prepares_or_reuses_tools_and_delegates_fake_run(checkout, wi
         assert "npm@11.21.3" in commands[0]["arguments"]
         assert "26.15.1" in commands[0]["executable"]
     assert not list((checkout / ".dev-tools").glob(".staging*"))
+
+
+@pytest.mark.skipif(not PWSH, reason="PowerShell is not installed")
+@pytest.mark.parametrize("action", ["setup", "run"])
+def test_powershell_robot_uses_separate_locked_project(checkout, windows_release, action):
+    result = run_powershell(checkout, windows_release, action, exact=True, fake=False, robot=True)
+    assert result.returncode == 0, result.stderr
+    command = json.loads((checkout / "commands.jsonl").read_text())
+    assert command["arguments"] == [
+        "run", "--locked", "--project", "tools/robot", "--python", "3.12.9", "python", "tools/dev/dev.py", action,
+    ]
+
+
+@pytest.mark.skipif(not PWSH, reason="PowerShell is not installed")
+def test_powershell_robot_refuses_fake(checkout, windows_release):
+    result = run_powershell(checkout, windows_release, "run", exact=True, robot=True)
+    assert result.returncode != 0
+    assert not (checkout / "commands.jsonl").exists()
 
 
 @pytest.mark.skipif(not PWSH, reason="PowerShell is not installed")

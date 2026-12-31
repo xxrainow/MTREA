@@ -57,6 +57,14 @@ and scope PATH changes to their process. Setup/run still use locked Python
 dependencies and the existing frontend setup. Robot/GPU/remote/fake behavior
 is unchanged. Native Windows onboarding/console validation remains required.
 
+Robot-PC onboarding adds `--robot` (PowerShell `-Robot`) to bootstrap `setup`/`run`.
+It runs the same `tools/dev/dev.py` in `tools/robot/.venv` from the separate
+`tools/robot/pyproject.toml` + `uv.lock` (`lerobot[feetech,async,core-scripts]==0.6.1`
+plus `mt-rea[server]`). Keep it separate: LeRobot 0.6.1 needs torch <2.12, which
+conflicts with the root lock. Root dependency changes also require
+`uv lock --project tools/robot --python 3.12.9`. `--robot` and `--fake` are exclusive.
+Ports, cameras, calibration, `remote.yaml` and the GPU host are not set up by it.
+
 Local development setup/run: `uv run --locked --extra server python tools/dev/dev.py setup`
 lets `uv run` synchronize Python dependencies once, then runs `npm ci` without
 another `uv sync` inside the script; replace `setup` with
@@ -102,6 +110,7 @@ lab/web/     React + Vite (:8080) — buttons and status only, no Python
 research/    methods, task definitions, eval, analysis
 scripts/     thin shell wrappers over `python -m research.*`
 tools/dev/   local development tool bootstrap and backend/frontend supervision
+tools/robot/ robot-PC LeRobot environment (own pyproject.toml and uv.lock)
 robot/configs/ so101_follower/leader.yaml, cameras.yaml, remote.yaml (gitignored)
 experiments/  one-off hardware/data checks, not part of the pipeline
 data/        raw, datasets, norm_stats, runs, rollouts, jobs, logs — gitignored, never committed

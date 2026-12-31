@@ -142,7 +142,7 @@ def install(npm: str) -> None:
             raise DevError(f"Installation failed with exit code {code}.")
     finally:
         stop_process(process)
-    print("Setup complete. Run: uv run --locked --extra server python tools/dev/dev.py run --fake", flush=True)
+    print("Setup complete. Start with the same command, replacing setup with run.", flush=True)
 
 
 def check_ports() -> None:
